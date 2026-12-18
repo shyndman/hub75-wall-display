@@ -1,7 +1,7 @@
-import { H, W, bodyH, chance, clamp, dirOf, groundDist, hex, rnd, scaleAt, type Team } from "./core";
+import { H, W, bodyH, chance, clamp, dirOf, groundDist, hex, pick, rnd, scaleAt, type Team } from "./core";
 import type { Frame } from "./frame";
 import { PALETTES, drawGun, drawShout, drawSoldier, drawTank, type Pose } from "./sprites";
-import { CRUSHABLE, WALK_TOP } from "./terrain";
+import { CRUSHABLE, WALK_TOP, type MapObject } from "./terrain";
 import type { World } from "./world";
 
 export type OrderKind = "advance" | "hold" | "retreat" | "contact" | "incoming";
@@ -55,6 +55,12 @@ export class Soldier {
   lift = 0;
   grenades = 2;
   markers = 1;
+  lastSeen: { x: number; y: number } | null = null;
+  /** What this soldier does when the line goes quiet: 0 nothing, 1 eats, 2 smokes. */
+  readonly habit = pick([0, 1, 1, 2, 2] as const);
+  private readonly seed = rnd(0, 10);
+  private patience = rnd(12, 30);
+  private pushAfter = rnd(45, 100);
   deadT = 0;
   fly = { vx: 0, vy: 0, vz: 0, z: 0, spin: 0 };
   gun: Gun | null = null;
@@ -132,6 +138,7 @@ export class Soldier {
     }
     if (o.kind === "contact") {
       this.contactT = w.t;
+      this.lastSeen = { x: o.x, y: o.y };
       return;
     }
     if (o.squad !== this.squad || o.id <= this.orderId) return;
@@ -147,7 +154,6 @@ export class Soldier {
 
   update(dt: number, w: World) {
     if (this.state === "dead" || this.state === "fled") return;
-    this.phase += dt * (this.pose === "run" ? 14 : 9);
 
     if (this.state === "flying") {
       const f = this.fly;
@@ -175,7 +181,7 @@ export class Soldier {
       return;
     }
 
-    this.supp = Math.max(0, this.supp - dt * (this.inCover(w) ? 0.3 : 0.2));
+    this.supp = Math.max(0, this.supp - dt * (this.inCover(w) ? 0.15 : 0.1));
     this.flashT -= dt;
     this.shoutT -= dt;
     this.peekT -= dt;
@@ -204,6 +210,15 @@ export class Soldier {
     this.fire(dt, w);
     this.move(dt, w);
     this.choosePose(w);
+
+    if (this.pose === "sit" && this.habit === 2 && chance(dt * 0.7)) {
+      w.particles.add({ kind: "smoke", x: this.x + this.facing * 2, y: this.y, z: this.h * 0.6, vx: rnd(-1, 1), vz: rnd(2, 4), r: 0.5, grow: 0.4, c: hex("#c8c8c8"), a: 0.35, life: rnd(1.5, 2.5) });
+    }
+  }
+
+  /** Quiet for a while, safe in cover: sit down against it. */
+  private resting(w: World) {
+    return this.state === "cover" && !this.target && this.supp < 0.05 && w.t - this.contactT > 15 && this.holdT > 4 && this.inCover(w);
   }
 
   inCover(w: World) {
@@ -231,6 +246,7 @@ export class Soldier {
     }
 
     if (best) {
+      this.lastSeen = { x: best.x, y: best.y };
       if (w.t - this.contactT > 4) w.shout(this, { id: 0, kind: "contact", team: this.team, squad: this.squad, x: best.x, y: best.y, hops: 3 }, 45);
       this.contactT = w.t;
       this.idleT = 0;
@@ -258,9 +274,9 @@ export class Soldier {
 
     // Grenades at close targets, satchels at tanks.
     if (this.throwT <= 0 && this.grenades > 0) {
-      if (this.tankThreat && w.canSee(this, this.tankThreat.x, this.tankThreat.y, 4) && chance(0.35)) {
+      if (this.tankThreat && w.canSee(this, this.tankThreat.x, this.tankThreat.y, 4) && chance(0.15)) {
         this.startThrow(this.tankThreat.x, this.tankThreat.y, false);
-      } else if (this.target && groundDist(this.x, this.y, this.target.x, this.target.y) < 32 && chance(0.12)) {
+      } else if (this.target && groundDist(this.x, this.y, this.target.x, this.target.y) < 32 && chance(0.03)) {
         this.startThrow(this.target.x, this.target.y, false);
       }
     }
@@ -290,7 +306,7 @@ export class Soldier {
     }
 
     // Long quiet: go looking for the enemy where they were last heard of.
-    if (this.idleT > 12 && this.order !== "retreat") {
+    if (this.idleT > 60 && this.order !== "retreat") {
       const prey = w.nearestEnemy(this.team, this.x, this.y);
       if (prey) {
         this.idleT = 0;
@@ -300,12 +316,15 @@ export class Soldier {
       }
     }
 
-    const advance = this.order === "advance" || this.idleT > 7;
+    // Stay put a good while; under fire, only move when the squad pushes.
+    const contact = w.t - this.contactT < 20;
+    const wait = this.order === "advance" ? this.patience * (contact ? 0.6 : 1) : this.patience * 3;
+    const advance = this.order === "advance" || this.idleT > 40;
     const overwatch = this.role === "mg" && this.target !== null;
-    if (advance && !overwatch && this.supp < 0.35 && this.holdT > rnd(1.2, 2.8)) {
-      const c = this.findCover(w, 20, 85, 10);
+    if (advance && !overwatch && this.supp < 0.3 && this.holdT > wait) {
+      const c = this.findCover(w, 12, 50, 10);
       if (c) this.goTo(c);
-      else this.goTo({ x: clamp(this.x + dirOf(this.team) * rnd(15, 30), 6, W - 6), y: clamp(this.y + rnd(-4, 4), WALK_TOP, H - 2) });
+      else this.goTo({ x: clamp(this.x + dirOf(this.team) * rnd(10, 20), 6, W - 6), y: clamp(this.y + rnd(-4, 4), WALK_TOP, H - 2) });
     }
   }
 
@@ -318,10 +337,17 @@ export class Soldier {
     if (squad.length / total <= 0.35) kind = "retreat";
     else if (this.order !== "retreat") {
       const supp = squad.reduce((a, s) => a + s.supp, 0) / squad.length;
-      kind = supp > 0.55 ? "hold" : "advance";
+      const contact = w.t - this.contactT < 20;
+      const since = w.t - this.lastOrderT;
+      // Hold under fire; now and then the squad works up the nerve to push.
+      if (!contact) kind = "advance";
+      else if (supp > 0.4) kind = "hold";
+      else if (this.order === "hold" && since > this.pushAfter) kind = "advance";
+      else if (this.order === "advance" && since > 20) kind = "hold";
     }
 
-    if (kind !== this.order || (kind === "advance" && w.t - this.lastOrderT > 9)) {
+    if (kind !== this.order) {
+      this.pushAfter = rnd(45, 100);
       this.issue(w, kind);
     }
 
@@ -330,7 +356,7 @@ export class Soldier {
     if (t && this.markers > 0 && this.throwT <= 0 && w.artilleryReady(this.team)) {
       const d = groundDist(this.x, this.y, t.x, t.y);
       const bunched = w.soldiers.filter((e) => e.team === t.team && e.alive && groundDist(e.x, e.y, t.x, t.y) < 18).length;
-      if (d > 30 && d < 120 && (t.inCover(w) || bunched >= 3) && chance(0.5)) {
+      if (d > 30 && d < 120 && (t.inCover(w) || bunched >= 3) && chance(0.2)) {
         this.markers--;
         this.startThrow(t.x, t.y, true);
       }
@@ -378,6 +404,7 @@ export class Soldier {
     this.state = "move";
     this.holdT = 0;
     this.stuckT = 0;
+    this.patience = rnd(12, 30);
   }
 
   /** Best cover spot ahead of (or behind, with negative range) this soldier. */
@@ -414,11 +441,20 @@ export class Soldier {
 
   private fire(dt: number, w: World) {
     this.fireCd -= dt;
-    const t = this.target;
-    if (!t || !t.alive || this.moving || this.throwT > 0 || this.diveT > 0) return;
-    if (this.state === "pinned" && !chance(0.02)) return;
+    if (this.fireCd > 0 || this.moving || this.throwT > 0 || this.diveT > 0) return;
     if (this.state === "crew" && this.gun && !this.gun.dead) return;
-    if (this.fireCd > 0) return;
+    if (this.state === "pinned" && !chance(0.01)) return;
+    const t = this.target && this.target.alive ? this.target : null;
+
+    // Nobody in sight: keep firing at where they were last seen.
+    let aim: { x: number; y: number };
+    if (t) aim = t;
+    else if (this.lastSeen && w.t - this.contactT < 25) aim = this.lastSeen;
+    else return;
+    if (!t && !chance(0.35)) {
+      this.fireCd = rnd(2, 5);
+      return;
+    }
 
     // Behind tall cover, pop up first.
     const cover = w.terrain.coverFacing(this.x, this.y, dirOf(this.team));
@@ -428,15 +464,16 @@ export class Soldier {
       return;
     }
 
-    this.facing = Math.sign(t.x - this.x) || this.facing;
-    w.fireBullet(this, t);
+    this.facing = Math.sign(aim.x - this.x) || this.facing;
+    if (t) w.fireBullet(this, t);
+    else w.fireAt(this, aim.x + rnd(-5, 5), aim.y + rnd(-2, 2));
     this.flashT = 0.07;
     if (this.role === "mg") {
       if (this.burst <= 0) this.burst = Math.floor(rnd(4, 8));
       this.burst--;
-      this.fireCd = this.burst > 0 ? 0.09 : rnd(1.4, 2.4);
+      this.fireCd = this.burst > 0 ? 0.09 : rnd(4, 9);
     } else {
-      this.fireCd = rnd(1.6, 3) * (1 + this.supp);
+      this.fireCd = rnd(3.5, 8) * (1 + this.supp);
     }
   }
 
@@ -470,7 +507,7 @@ export class Soldier {
 
     const s = scaleAt(this.y);
     const run = this.state === "retreat" || this.supp > 0.15 || this.contactT > w.t - 5;
-    let speed = (run ? 17 : 11) * (0.35 + 0.65 * s);
+    let speed = (run ? 10 : 6) * (0.35 + 0.65 * s);
     if (this.state === "pinned") speed *= 0.3;
     if (w.terrain.kindAt(this.x, this.y) === "wire") speed *= 0.3;
     if (ground > 1) speed *= 0.45;
@@ -483,6 +520,8 @@ export class Soldier {
       this.x = nx;
       this.y = ny;
       this.stuckT = Math.max(0, this.stuckT - dt * 0.5);
+      // Stride frames follow distance walked, so feet plant instead of skating.
+      this.phase += step / Math.max(1, this.h * 0.22);
     } else {
       // Off the route somehow: nudge sideways and plan again.
       const side = this.avoid * (step + 0.35);
@@ -523,6 +562,11 @@ export class Soldier {
       this.pose = "prone";
       return;
     }
+    if (this.resting(w)) {
+      this.pose = "sit";
+      this.facing = -dirOf(this.team);
+      return;
+    }
     const cover = w.terrain.coverFacing(this.x, this.y, dirOf(this.team));
     const inCrater = w.terrain.crater[Math.round(this.y) * W + Math.round(this.x)] === 1;
     if (this.peekT > 0) this.pose = "aim";
@@ -538,8 +582,11 @@ export class Soldier {
       const shadow = hex("#000000");
       for (let i = -1; i <= 1; i++) f.blend(this.x + i, this.y, shadow, i === 0 ? 0.3 : 0.15, this.y - 0.4);
     }
-    const [mx, my] = drawSoldier(f, this.x, this.y, this.lift, this.h, this.pose, this.phase, this.facing, p, this.flashT > 0);
+    const sitting = this.pose === "sit";
+    const anim = sitting ? w.t + this.seed : this.phase;
+    const [mx, my] = drawSoldier(f, this.x, this.y, this.lift, this.h, this.pose, anim, this.facing, p, this.flashT > 0, sitting ? this.habit : 0);
     if (this.flashT > 0) w.lights.add(mx, my, 10, hex("#ffc870"), 1.2);
+    if (sitting && this.habit === 2 && Math.sin(anim * 1.3) > 0.3) w.lights.add(mx, my, 4, hex("#ff7a2a"), 0.8);
     if (this.shoutT > 0) drawShout(f, Math.round(this.x), Math.round(this.y - this.lift - this.h), this.shoutT);
   }
 }
@@ -555,8 +602,9 @@ export class Tank {
   recoil = 0;
   tread = 0;
   elev = 0.04;
-  cd = rnd(3, 5);
+  cd = rnd(8, 12);
   mgCd = 1;
+  lift = 0;
   mgBurst = 0;
   aimT = 0;
   idleT = 0;
@@ -614,7 +662,7 @@ export class Tank {
     const k = this.k;
     const t = this.target;
     let speed = 0;
-    if (t && this.cd < 1.5) {
+    if (t && this.cd < 3) {
       this.aimT += dt;
     } else {
       this.aimT = 0;
@@ -624,8 +672,8 @@ export class Tank {
       const prey = this.idleT > 15 ? w.nearestEnemy(this.team, this.x, this.y) : null;
       const gap = (prey ? clamp(prey.x - this.facing * 60, 30, W - 30) : goal) - this.x;
       if (Math.abs(gap) > 3) {
-        speed = Math.sign(gap) * 7 * (0.3 + 0.7 * k);
-        if (this.hp <= 3 && t instanceof Tank) speed = -this.facing * 3 * k;
+        speed = Math.sign(gap) * 3 * (0.3 + 0.7 * k);
+        if (this.hp <= 3 && t instanceof Tank) speed = -this.facing * 2 * k;
       }
     }
 
@@ -643,16 +691,16 @@ export class Tank {
         this.y += clamp(this.laneY - this.y, -1, 1) * dt;
       }
       this.y = clamp(this.y, 26, H - 2);
-      this.crush(w, ahead);
+      speed *= this.crush(w, Math.sign(speed), dt);
       this.x += speed * dt;
       this.tread += (speed * dt) / k;
       if (chance(dt * 8)) w.particles.add({ kind: "chunk", x: this.x - this.facing * 18 * k, y: this.y, z: 1, vx: -speed * 2, vz: rnd(8, 20), c: hex("#eef2f4"), life: 1 });
     }
 
     this.turretFacing = t ? Math.sign(t.x - this.x) || this.facing : this.facing;
-    if (t && this.aimT > 1.1 && this.cd <= 0) {
+    if (t && this.aimT > 2.5 && this.cd <= 0) {
       w.fireShell(this, t);
-      this.cd = rnd(4, 6.5);
+      this.cd = t instanceof Soldier ? rnd(20, 35) : rnd(12, 22);
       this.recoil = 4;
       this.flashT = 0.09;
       this.aimT = 0;
@@ -662,7 +710,7 @@ export class Tank {
     if (m && m.alive && this.mgCd <= 0) {
       if (this.mgBurst <= 0) this.mgBurst = Math.floor(rnd(5, 10));
       this.mgBurst--;
-      this.mgCd = this.mgBurst > 0 ? 0.08 : rnd(1.2, 2.2);
+      this.mgCd = this.mgBurst > 0 ? 0.08 : rnd(4, 9);
       w.fireBullet(this, m);
     }
   }
@@ -708,22 +756,37 @@ export class Tank {
     this.mgTarget = mg;
   }
 
-  /** Roll over fences, wire, sandbags and low walls in the tank's path. */
-  private crush(w: World, ahead: number) {
+  /**
+   * Ride up onto walls, fences and sandbags under the hull, and flatten what the
+   * tank has fully climbed onto. Returns a speed factor (slow while climbing).
+   */
+  private crush(w: World, dir: number, dt: number): number {
     const k = this.k;
-    for (let dy = 0; dy < 3; dy++) {
-      const o = w.terrain.objectAt(ahead, this.y - dy);
-      if (!o) continue;
-      const col = Math.round(ahead) - o.x;
-      const lowWall = (o.kind === "wall" || o.kind === "rubble") && (o.colH[col] ?? 99) < 12 * k;
-      if (!CRUSHABLE[o.kind] && !lowWall) continue;
-      const base = o.base[col] ?? o.foot;
-      const bits = w.terrain.carve(o, ahead, base - 3 * k, 4 * k, 1.4);
-      for (const c of bits.slice(0, 12)) {
-        w.particles.add({ kind: "chunk", x: ahead + rnd(-2, 2), y: this.y + rnd(-1, 1), z: rnd(1, 5) * k, vx: rnd(-15, 15), vy: rnd(-3, 3), vz: rnd(10, 35), c, life: 3, stamp: true });
+    const half = 18 * k;
+    const front = this.x + dir * half;
+    let under = 0;
+    const spans = new Map<MapObject, [number, number]>();
+    for (let sx = Math.round(this.x - half); sx <= Math.round(this.x + half); sx++) {
+      for (let dy = -1; dy <= 2; dy++) {
+        const o = w.terrain.objectAt(sx, this.y - dy);
+        if (!o || !(CRUSHABLE[o.kind] || o.kind === "wall")) continue;
+        // The hull rises as it climbs onto an obstacle, then it gives way.
+        const onto = clamp(((front - sx) * dir) / (6 * k), 0, 1);
+        under = Math.max(under, w.terrain.heightAt(sx, this.y - dy) * onto);
+        if (onto < 1) continue;
+        const span = spans.get(o);
+        spans.set(o, span ? [Math.min(span[0], sx), Math.max(span[1], sx)] : [sx, sx]);
       }
-      if (bits.length && lowWall) w.shake = Math.max(w.shake, 0.4);
     }
+    for (const [o, [a, b]] of spans) {
+      const bits = w.terrain.flatten(o, a, b, 1);
+      for (const c of bits.slice(0, 10)) {
+        w.particles.add({ kind: "chunk", x: rnd(a, b + 1), y: this.y + rnd(-1, 1), z: rnd(1, 4) * k, vx: dir * rnd(-20, 5), vy: rnd(-3, 3), vz: rnd(8, 25), c, life: 3, stamp: chance(0.5) });
+      }
+      if (bits.length > 4) w.shake = Math.max(w.shake, 0.35);
+    }
+    this.lift += (Math.min(under * 0.6, 4 * k) - this.lift) * Math.min(1, dt * 4);
+    return under > 0.5 ? 0.45 : 1;
   }
 
   draw(f: Frame, w: World) {
@@ -736,6 +799,7 @@ export class Tank {
       turretGone: this.turretGone,
       elev: this.elev,
       flash: this.flashT > 0,
+      lift: this.lift,
     });
     if (this.flashT > 0) w.lights.add(mx, my, 30, hex("#ffc060"), 2);
     if (this.mgCd > 0.06 && this.mgBurst > 0) w.lights.add(mx, my + 2, 8, hex("#ffc060"), 0.8);
@@ -787,7 +851,7 @@ export class Gun {
     this.cd = rnd(0.9, 1.4);
     if (--m.n <= 0) {
       this.mission = null;
-      this.readyAt = w.t + 22;
+      this.readyAt = w.t + 80;
     }
   }
 

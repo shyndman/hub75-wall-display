@@ -303,6 +303,27 @@ export class Terrain {
     return removed;
   }
 
+  /** Press columns [sx0, sx1] of an object down to `keep` pixels (under a tank). */
+  flatten(o: MapObject, sx0: number, sx1: number, keep: number): number[] {
+    const removed: number[] = [];
+    for (let cx = Math.max(0, sx0 - o.x); cx <= Math.min(o.w - 1, sx1 - o.x); cx++) {
+      let seen = 0;
+      for (let cy = o.h - 1; cy >= 0; cy--) {
+        const i = cy * o.w + cx;
+        if (!(o.px[i] >>> 24)) continue;
+        if (++seen > keep) {
+          removed.push(o.px[i]);
+          o.px[i] = 0;
+        }
+      }
+    }
+    if (removed.length) {
+      o.recompute();
+      this.dirty = true;
+    }
+    return removed;
+  }
+
   /** Scorched hole in the ground, flattened by perspective. */
   stampCrater(x: number, y: number, r: number) {
     const rx = Math.max(1.5, r);

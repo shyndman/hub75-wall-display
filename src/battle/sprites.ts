@@ -55,7 +55,7 @@ export const PALETTES: [Palette, Palette] = [
   },
 ];
 
-export type Pose = "stand" | "aim" | "walk" | "run" | "crouch" | "prone" | "crawl" | "climb" | "throw" | "dead" | "tumble";
+export type Pose = "stand" | "aim" | "walk" | "run" | "crouch" | "prone" | "crawl" | "climb" | "throw" | "sit" | "dead" | "tumble";
 
 const FLASH_HOT = hex("#fff6c8");
 const FLASH = hex("#ffb23a");
@@ -63,7 +63,9 @@ const FLASH = hex("#ffb23a");
 /**
  * A soldier whose feet stand at (x, y), drawn from parameters so any pixel
  * height from ~4 (far) to ~11 (front) looks consistent.
- * Returns the muzzle position when holding a rifle level.
+ * `phase` drives animation: stride frames for walking (one per quarter
+ * stride), seconds for a seated soldier's `habit` (1 eats, 2 smokes).
+ * Returns the muzzle position when holding a rifle level (the face when seated).
  */
 export function drawSoldier(
   f: Frame,
@@ -76,6 +78,7 @@ export function drawSoldier(
   facing: number,
   p: Palette,
   flash: boolean,
+  habit = 0,
 ): [number, number] {
   const z = y;
   const fx = Math.round(x);
@@ -111,6 +114,36 @@ export function drawSoldier(
     return [head, fy];
   }
 
+  if (pose === "sit") {
+    // Back to the cover, legs out, rifle propped beside.
+    const headS = h >= 8 ? 2 : 1;
+    const tw = h >= 6 ? 2 : 1;
+    const col = (i: number) => fx + facing * i;
+    const front = col(tw - 1);
+    const legLen = Math.max(2, Math.round(h * 0.35));
+    const torso = Math.max(2, Math.round(h * 0.38));
+    f.line(front, fy, front + facing * legLen, fy, legs, z);
+    f.plot(front + facing * legLen, fy, p.boots, z);
+    if (h >= 9) f.plot(front + facing * Math.ceil(legLen / 2), fy - 1, legs, z);
+    const shoulder = fy - torso;
+    for (let r = shoulder; r < fy; r++) for (let i = 0; i < tw; i++) f.plot(col(i), r, i === 0 && tw === 2 ? coatDark : coat, z);
+    const headTop = shoulder - headS;
+    f.plot(front, headTop, p.helmet, z);
+    if (headS === 2) {
+      f.plot(col(0), headTop, p.helmet, z);
+      f.plot(col(0), headTop + 1, shade(p.helmet, 0.8), z);
+      f.plot(front, headTop + 1, p.skin, z);
+    }
+    f.line(col(0) - facing, fy, col(0) - facing, fy - Math.round(h * 0.6), p.gun, z);
+    const face: [number, number] = [front + facing, headTop + headS - 1];
+    if (habit === 1 && Math.floor(phase * 1.5) % 3 === 0) {
+      f.plot(front + facing, shoulder, coat, z);
+      f.plot(face[0], face[1], hex("#c8a060"), z + 0.1);
+    }
+    if (habit === 2 && Math.sin(phase * 1.3) > 0.3) f.plot(face[0], face[1], hex("#ff6a2a"), z + 0.1);
+    return face;
+  }
+
   if (pose === "tumble") {
     const len = Math.max(3, Math.round(h * 0.75));
     const cy = fy - len / 2;
@@ -130,7 +163,10 @@ export function drawSoldier(
   const torso = Math.max(1, h - headS - legLen);
   const crouched = pose === "crouch";
   if (crouched) legLen = Math.max(1, Math.round(legLen * 0.45));
-  const hip = fy - legLen;
+  // Walk cycle: 0 and 2 are contact frames (feet apart, body dips), 1 and 3 passing.
+  const striding = pose === "walk" || pose === "run";
+  const frame = Math.floor(phase) & 3;
+  const hip = fy - legLen + (striding && frame % 2 === 0 && h >= 8 ? 1 : 0);
   const shoulder = hip - torso + 1;
 
   // Legs.
@@ -140,21 +176,48 @@ export function drawSoldier(
     f.plot(front + facing, fy, p.boots, z);
     f.line(col(0), hip + 1, col(0), fy, legs, z);
     f.plot(col(0) - facing, fy, p.boots, z);
-  } else if (pose === "walk" || pose === "run" || pose === "climb") {
-    const spread = Math.max(1, Math.round(legLen * (pose === "run" ? 0.65 : 0.4)));
-    const sw = Math.round(Math.sin(phase) * spread);
-    const ax = col(0) + facing * sw;
-    const bx = front - facing * sw;
-    if (pose === "climb") {
-      f.line(front, hip + 1, front + facing, hip + 1 + Math.floor(legLen / 2), legs, z);
-      f.line(col(0), hip + 1, col(0) - facing, fy, legs, z);
-      f.plot(col(0) - facing, fy, p.boots, z);
+  } else if (striding) {
+    // The far leg is darker so the alternation reads; it is drawn first.
+    const run = pose === "run";
+    const far = shade(legs, 0.7);
+    const top = hip + 1;
+    if (frame % 2 === 0) {
+      // Contact: one foot planted ahead, the other pushing off behind.
+      const spread = Math.max(1, Math.round((fy - top + 1) * (run ? 0.6 : 0.45)));
+      const lead: [number, number] = [front, front + facing * spread];
+      const trail: [number, number] = [col(0), col(0) - facing * spread];
+      const [first, second] = frame === 0 ? [lead, trail] : [trail, lead];
+      f.line(first[0], top, first[1], fy, far, z);
+      f.line(second[0], top, second[1], fy, legs, z);
+      f.plot(first[1], fy, p.boots, z);
+      f.plot(second[1], fy, p.boots, z);
     } else {
-      f.line(col(0), hip + 1, ax, fy, legs, z);
-      f.line(front, hip + 1, bx, fy, legs, z);
-      f.plot(ax, fy, p.boots, z);
-      f.plot(bx, fy, p.boots, z);
+      // Passing: weight on a straight leg, the other knee swinging through.
+      const knee = top + Math.max(0, Math.floor((fy - top) / 2));
+      const kick = run ? 2 : 1;
+      const footX = col(0) - facing * (run ? 1 : 0);
+      const swingFar = frame === 3;
+      const swing = () => {
+        f.line(front, top, front + facing, knee, swingFar ? far : legs, z);
+        f.line(front + facing, knee, footX, fy - kick, swingFar ? far : legs, z);
+        f.plot(footX, fy - kick, p.boots, z);
+      };
+      const support = () => {
+        f.line(col(0), top, col(0), fy, swingFar ? legs : far, z);
+        f.plot(col(0), fy, p.boots, z);
+      };
+      if (swingFar) {
+        swing();
+        support();
+      } else {
+        support();
+        swing();
+      }
     }
+  } else if (pose === "climb") {
+    f.line(front, hip + 1, front + facing, hip + 1 + Math.floor(legLen / 2), legs, z);
+    f.line(col(0), hip + 1, col(0) - facing, fy, legs, z);
+    f.plot(col(0) - facing, fy, p.boots, z);
   } else {
     f.line(col(0), hip + 1, col(0), fy, legs, z);
     f.line(front, hip + 1, front, fy, legs, z);
@@ -201,8 +264,15 @@ export function drawSoldier(
     f.plot(col(0) - facing, shoulder - 3, p.boots, z);
     return [col(0), shoulder - 3];
   }
-  if (h >= 7) f.line(front + facing, hip - 1, col(0) - facing, shoulder - 1, p.gun, z);
-  else f.plot(front + facing, hip, p.gun, z);
+  // Running: rifle held across the chest. Otherwise slung on the back, muzzle up.
+  if (pose === "run" && h >= 7) f.line(front + facing, hip - 1, front + facing * 2 + lean, shoulder - 1, p.gun, z);
+  else if (h >= 7) f.line(col(0) - facing, shoulder - 1, col(0) - facing, hip - 1, p.gun, z);
+  else f.plot(col(0) - facing, shoulder, p.gun, z);
+  // Arms swing against the legs on contact frames.
+  if (striding && h >= 8 && frame % 2 === 0) {
+    const ax = frame === 0 ? front + facing : col(0) - facing;
+    f.line(frame === 0 ? front : col(0), shoulder + 1, ax, shoulder + 2 + (pose === "run" ? 0 : 1), coatDark, z);
+  }
   return [front + facing * 2, gunRow];
 }
 
@@ -229,6 +299,8 @@ export interface TankLook {
   turretGone: boolean;
   elev: number;
   flash: boolean;
+  /** Pixels the hull rides up while climbing an obstacle. */
+  lift: number;
 }
 
 /**
@@ -237,8 +309,9 @@ export interface TankLook {
  */
 export function drawTank(f: Frame, x: number, y: number, p: Palette, look: TankLook): [number, number] {
   const k = scaleAt(y);
-  const z = y;
-  const fy = Math.round(y) - 1;
+  // Up on top of something it is crushing: draw over it.
+  const z = y + (look.lift > 0.5 ? 3 : 0);
+  const fy = Math.round(y) - 1 - Math.round(look.lift);
   const len = 40 * k;
   const tall = 16 * k;
   const x0 = Math.floor(x - len / 2 - 22 * k);

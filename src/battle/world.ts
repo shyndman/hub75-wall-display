@@ -91,7 +91,7 @@ export interface MapData {
   objects: { kind: Kind; x: number; y: number; w: number; h: number; px: Uint32Array }[];
 }
 
-const DAY_LENGTH = 420;
+const DAY_LENGTH = 900;
 const MAX_WAVES = 5;
 const SMOKE = [hex("#3b3836"), hex("#57524e"), hex("#78726c")];
 const DIRT = hex("#4e3e30");
@@ -288,7 +288,7 @@ export class World {
     const sz = isTank ? shooter.muzzleZ - 1 : shooter.eyeZ;
     const aimZ = target.lift + rnd(0.15, 0.95) * target.h * target.exposure;
     const dist = groundDist(shooter.x, shooter.y, target.x, target.y);
-    const base = isTank ? 0.18 : shooter.role === "mg" ? 0.15 : 0.3;
+    const base = isTank ? 0.05 : shooter.role === "mg" ? 0.035 : 0.07;
     const acc = base * clamp(1.25 - dist / 230, 0.12, 1) * (isTank ? 1 : 1 - shooter.supp * 0.5) * (target.moving ? 0.7 : 1);
 
     const hit = this.terrain.trace(shooter.x, shooter.y, sz, target.x, target.y, aimZ, 3, true);
@@ -309,7 +309,7 @@ export class World {
     const heavy = isTank || shooter.role === "mg";
     for (const e of this.soldiers) {
       if (e.team === team || !e.alive || groundDist(e.x, e.y, target.x, target.y) > 9) continue;
-      e.supp = Math.min(1.2, e.supp + (heavy ? 0.13 : 0.07) * (e.inCover(this) ? 0.6 : 1));
+      e.supp = Math.min(1.2, e.supp + (heavy ? 0.1 : 0.05) * (e.inCover(this) ? 0.6 : 1));
     }
 
     const mz = isTank ? sz : sz - 0.5;
@@ -326,6 +326,29 @@ export class World {
       c: PALETTES[team].tracer,
       bright: heavy || chance(0.3),
       arrive,
+    });
+  }
+
+  /** Shooting at where the enemy was last seen, not at anyone in particular. */
+  fireAt(s: Soldier, x: number, y: number) {
+    const sz = s.eyeZ;
+    const hit = this.terrain.trace(s.x, s.y, sz, x, y, rnd(0, 3), 3, true);
+    const end = hit ?? { x, y, z: 0 };
+    for (const e of this.soldiers) {
+      if (e.team !== s.team && e.alive && groundDist(e.x, e.y, x, y) < 10) e.supp = Math.min(1.2, e.supp + 0.04);
+    }
+    this.tracers.push({
+      x0: s.x + s.facing * s.h * 0.5,
+      y0: s.y,
+      z0: sz - 0.5,
+      x1: end.x,
+      y1: end.y,
+      z1: end.z,
+      t: 0,
+      dur: Math.max(0.03, groundDist(s.x, s.y, x, y) / 420),
+      c: PALETTES[s.team].tracer,
+      bright: s.role === "mg" || chance(0.3),
+      arrive: () => (hit ? this.chip(hit) : this.puff(end.x, end.y)),
     });
   }
 
@@ -358,7 +381,7 @@ export class World {
     let direct = false;
     if (target instanceof Tank) {
       tz = 5 * target.k;
-      direct = chance(0.55);
+      direct = chance(0.3);
     } else if (target instanceof Soldier) {
       tz = target.h * 0.4;
       if (target.inCover(this)) {
@@ -368,7 +391,7 @@ export class World {
     }
     const dist = groundDist(tank.x, tank.y, tx, ty);
     if (!direct) {
-      tx += rnd(-1, 1) * (dist / 55);
+      tx += rnd(-1, 1) * (dist / 35);
       ty = clamp(ty + rnd(-1, 1) * (dist / 160), 16, H - 1);
     }
     if (target instanceof Tank && !direct) {
@@ -395,7 +418,7 @@ export class World {
           target.damage(this, 3, team);
           this.explode(end.x, end.y, end.z, 1, team, false);
         } else {
-          this.explode(end.x, end.y, end.z, 1.6, team, true);
+          this.explode(end.x, end.y, end.z, target instanceof Soldier ? 1.2 : 1.6, team, true);
         }
       },
     });
@@ -468,7 +491,7 @@ export class World {
     const s = this.scratch;
     s.px.fill(0);
     s.z.fill(-1);
-    drawTank(s, t.x, t.y, PALETTES[t.team], { facing: t.facing, turretFacing: t.turretFacing, recoil: 0, tread: t.tread, dead: true, turretGone: t.turretGone, elev: -0.15, flash: false });
+    drawTank(s, t.x, t.y, PALETTES[t.team], { facing: t.facing, turretFacing: t.turretFacing, recoil: 0, tread: t.tread, dead: true, turretGone: t.turretGone, elev: -0.15, flash: false, lift: 0 });
     let x0 = W;
     let y0 = H;
     let x1 = -1;
@@ -544,9 +567,9 @@ export class World {
         }
         continue;
       }
-      if (d < R * 0.6) {
+      if (d < R * 0.45) {
         u.blast(this, team, Math.sign(u.x - x || 1) * rnd(12, 26) * power, rnd(22, 40) * power * 0.5);
-      } else if (d < R * 1.1 && !u.inCover(this) && chance(0.5)) {
+      } else if (d < R * 0.8 && !u.inCover(this) && chance(0.35)) {
         u.hit(this, team);
       } else if (d < R * 3.5) {
         u.supp = Math.min(1.2, u.supp + (1 - d / (R * 3.5)) * 1.1);
@@ -610,7 +633,7 @@ export class World {
     for (const team of [0, 1] as const) {
       const active = this.soldiers.some((s) => s.team === team && s.alive && s.role !== "crew");
       if (!active && this.respawnAt[team] < 0) {
-        this.respawnAt[team] = this.t + 7;
+        this.respawnAt[team] = this.t + 15;
         this.wavesFought++;
       }
       if (this.respawnAt[team] >= 0 && this.t >= this.respawnAt[team] && !this.resetting) {
@@ -699,7 +722,7 @@ export class World {
       fn: () => {
         this.markerOut[g.team] = false;
         const gun = this.guns.find((x) => x.team === g.team);
-        if (gun && gun.manned) gun.mission = { x: g.x, y: g.y, n: 4 };
+        if (gun && gun.manned) gun.mission = { x: g.x, y: g.y, n: 3 };
       },
     });
   }

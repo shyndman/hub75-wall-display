@@ -1,0 +1,51 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #0b0b0d;
+  color: #aaa;
+  font: 14px system-ui, sans-serif;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+main {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+#panel {
+  /* Size is set from JS to an integer multiple of 512x64. */
+  image-rendering: pixelated;
+  background: #000;
+  box-shadow: 0 0 0 1px #222;
+}
+
+footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+select,
+button {
+  background: #1a1a1f;
+  color: #ddd;
+  border: 1px solid #333;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font: inherit;
+}
+
+#fps {
+  min-width: 5em;
+  font-variant-numeric: tabular-nums;
+  color: #666;
+}

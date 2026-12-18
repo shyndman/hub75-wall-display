@@ -1,0 +1,326 @@
+import { hex, scaleAt, shade } from "./core";
+import type { Frame } from "./frame";
+
+export interface Palette {
+  helmet: number;
+  skin: number;
+  coat: number;
+  coatDark: number;
+  legs: number;
+  boots: number;
+  gun: number;
+  tracer: number;
+  tank: number;
+  tankHi: number;
+  tankLo: number;
+  camo: number | null;
+  insignia: number;
+  marker: number;
+}
+
+export const PALETTES: [Palette, Palette] = [
+  // US: warm olive drab.
+  {
+    helmet: hex("#4a5022"),
+    skin: hex("#d8a07a"),
+    coat: hex("#6a5630"),
+    coatDark: hex("#4a3b20"),
+    legs: hex("#4f4428"),
+    boots: hex("#2c2216"),
+    gun: hex("#3a2a1a"),
+    tracer: hex("#ff6a3a"),
+    tank: hex("#5c5f33"),
+    tankHi: hex("#7d8147"),
+    tankLo: hex("#3b3d21"),
+    camo: null,
+    insignia: hex("#e8e8e0"),
+    marker: hex("#b25bd6"),
+  },
+  // German: cool field grey, whitewashed armour.
+  {
+    helmet: hex("#2c3432"),
+    skin: hex("#d8a07a"),
+    coat: hex("#46524f"),
+    coatDark: hex("#323a38"),
+    legs: hex("#3a4240"),
+    boots: hex("#1c1c1c"),
+    gun: hex("#211c18"),
+    tracer: hex("#d8ff6a"),
+    tank: hex("#5d6261"),
+    tankHi: hex("#7c8281"),
+    tankLo: hex("#3a3e3d"),
+    camo: hex("#c4c9c6"),
+    insignia: hex("#111111"),
+    marker: hex("#e2452c"),
+  },
+];
+
+export type Pose = "stand" | "aim" | "walk" | "run" | "crouch" | "prone" | "crawl" | "climb" | "throw" | "dead" | "tumble";
+
+const FLASH_HOT = hex("#fff6c8");
+const FLASH = hex("#ffb23a");
+
+/**
+ * A soldier whose feet stand at (x, y), drawn from parameters so any pixel
+ * height from ~4 (far) to ~11 (front) looks consistent.
+ * Returns the muzzle position when holding a rifle level.
+ */
+export function drawSoldier(
+  f: Frame,
+  x: number,
+  y: number,
+  lift: number,
+  h: number,
+  pose: Pose,
+  phase: number,
+  facing: number,
+  p: Palette,
+  flash: boolean,
+): [number, number] {
+  const z = y;
+  const fx = Math.round(x);
+  const fy = Math.round(y) - 1 - Math.round(lift);
+  const dark = pose === "dead";
+  const coat = dark ? shade(p.coat, 0.72) : p.coat;
+  const coatDark = dark ? shade(p.coatDark, 0.72) : p.coatDark;
+  const legs = dark ? shade(p.legs, 0.72) : p.legs;
+
+  if (pose === "prone" || pose === "crawl" || pose === "dead") {
+    const len = Math.max(3, Math.round(h * 0.9));
+    const thick = h >= 9 ? 2 : 1;
+    const back = fx - facing * Math.floor(len / 2);
+    for (let i = 0; i < len; i++) {
+      const cx = back + facing * i;
+      const t = i / (len - 1);
+      const c = t < 0.12 ? p.boots : t < 0.5 ? legs : coat;
+      const wiggle = pose === "crawl" && t < 0.5 && Math.sin(phase + i) > 0.6 ? 1 : 0;
+      for (let r = 0; r < thick; r++) f.plot(cx, fy - r - wiggle, r === thick - 1 && t >= 0.5 ? coatDark : c, z);
+    }
+    const head = back + facing * len;
+    f.plot(head, fy - thick + 1, p.helmet, z);
+    if (thick === 2) f.plot(head, fy, p.skin, z);
+    if (pose !== "dead") {
+      const gl = Math.max(2, Math.round(h * 0.3));
+      for (let i = 1; i <= gl; i++) f.plot(head + facing * i, fy - thick + 1, p.gun, z);
+      if (flash) {
+        f.plot(head + facing * (gl + 1), fy - thick + 1, FLASH_HOT, z + 0.1);
+        f.plot(head + facing * (gl + 2), fy - thick + 1, FLASH, z + 0.1);
+      }
+      return [head + facing * (gl + 1), fy - thick + 1];
+    }
+    return [head, fy];
+  }
+
+  if (pose === "tumble") {
+    const len = Math.max(3, Math.round(h * 0.75));
+    const cy = fy - len / 2;
+    const dx = Math.cos(phase) * len * 0.5;
+    const dy = Math.sin(phase) * len * 0.5;
+    f.line(fx - dx, cy - dy, fx + dx, cy + dy, coat, z);
+    if (h >= 9) f.line(fx - dx + 1, cy - dy, fx + dx + 1, cy + dy, coatDark, z);
+    f.plot(fx + dx, cy + dy, p.helmet, z);
+    return [fx, fy];
+  }
+
+  const headS = h >= 8 ? 2 : 1;
+  const tw = h >= 6 ? 2 : 1;
+  const col = (i: number) => fx + facing * i;
+  const front = col(tw - 1);
+  let legLen = Math.max(1, Math.round(h * 0.4));
+  const torso = Math.max(1, h - headS - legLen);
+  const crouched = pose === "crouch";
+  if (crouched) legLen = Math.max(1, Math.round(legLen * 0.45));
+  const hip = fy - legLen;
+  const shoulder = hip - torso + 1;
+
+  // Legs.
+  if (crouched) {
+    f.line(front, hip + 1, front + facing, hip + 1, legs, z);
+    f.line(front + facing, hip + 1, front + facing, fy, legs, z);
+    f.plot(front + facing, fy, p.boots, z);
+    f.line(col(0), hip + 1, col(0), fy, legs, z);
+    f.plot(col(0) - facing, fy, p.boots, z);
+  } else if (pose === "walk" || pose === "run" || pose === "climb") {
+    const spread = Math.max(1, Math.round(legLen * (pose === "run" ? 0.65 : 0.4)));
+    const sw = Math.round(Math.sin(phase) * spread);
+    const ax = col(0) + facing * sw;
+    const bx = front - facing * sw;
+    if (pose === "climb") {
+      f.line(front, hip + 1, front + facing, hip + 1 + Math.floor(legLen / 2), legs, z);
+      f.line(col(0), hip + 1, col(0) - facing, fy, legs, z);
+      f.plot(col(0) - facing, fy, p.boots, z);
+    } else {
+      f.line(col(0), hip + 1, ax, fy, legs, z);
+      f.line(front, hip + 1, bx, fy, legs, z);
+      f.plot(ax, fy, p.boots, z);
+      f.plot(bx, fy, p.boots, z);
+    }
+  } else {
+    f.line(col(0), hip + 1, col(0), fy, legs, z);
+    f.line(front, hip + 1, front, fy, legs, z);
+    f.plot(col(0), fy, p.boots, z);
+    f.plot(front, fy, p.boots, z);
+  }
+
+  // Torso, leaning forward a touch when running.
+  const lean = pose === "run" && torso >= 3 ? facing : 0;
+  for (let r = shoulder; r <= hip; r++) {
+    const dx = r < shoulder + torso / 2 ? lean : 0;
+    for (let i = 0; i < tw; i++) f.plot(col(i) + dx, r, i === 0 && tw === 2 ? coatDark : coat, z);
+  }
+
+  // Head: helmet over face.
+  const headTop = shoulder - headS;
+  if (headS === 2) {
+    f.plot(col(0) + lean, headTop, p.helmet, z);
+    f.plot(col(1) + lean, headTop, p.helmet, z);
+    f.plot(col(0) + lean, headTop + 1, shade(p.helmet, 0.8), z);
+    f.plot(col(1) + lean, headTop + 1, p.skin, z);
+  } else {
+    f.plot(front + lean, headTop, p.helmet, z);
+  }
+
+  // Rifle.
+  const gl = Math.max(2, Math.round(h * 0.45));
+  const gunRow = shoulder + (headS === 2 ? 1 : 0);
+  if (pose === "aim" || crouched) {
+    for (let i = 1; i <= gl; i++) f.plot(front + facing * i, gunRow, p.gun, z);
+    const mx = front + facing * (gl + 1);
+    if (flash) {
+      f.plot(mx, gunRow, FLASH_HOT, z + 0.1);
+      f.plot(mx + facing, gunRow, FLASH, z + 0.1);
+      if (h >= 8) {
+        f.plot(mx, gunRow - 1, FLASH, z + 0.1);
+        f.plot(mx, gunRow + 1, FLASH, z + 0.1);
+      }
+    }
+    return [mx, gunRow];
+  }
+  if (pose === "throw") {
+    f.line(col(0), shoulder, col(0) - facing, shoulder - 2, coat, z);
+    f.plot(col(0) - facing, shoulder - 3, p.boots, z);
+    return [col(0), shoulder - 3];
+  }
+  if (h >= 7) f.line(front + facing, hip - 1, col(0) - facing, shoulder - 1, p.gun, z);
+  else f.plot(front + facing, hip, p.gun, z);
+  return [front + facing * 2, gunRow];
+}
+
+/** Tiny white "!" above a soldier who is shouting. */
+export function drawShout(f: Frame, x: number, top: number, t: number) {
+  if (Math.floor(t * 10) % 2) return;
+  const c = hex("#ffffff");
+  f.plot(x, top - 3, c, 999);
+  f.plot(x, top - 2, c, 999);
+}
+
+const hash = (a: number, b: number) => {
+  let h = (a * 374761393 + b * 668265263) | 0;
+  h = (h ^ (h >>> 13)) * 1274126177;
+  return (h ^ (h >>> 16)) >>> 0;
+};
+
+export interface TankLook {
+  facing: number;
+  turretFacing: number;
+  recoil: number;
+  tread: number;
+  dead: boolean;
+  turretGone: boolean;
+  elev: number;
+  flash: boolean;
+}
+
+/**
+ * Tank at ground point (x, y). Drawn by sampling a part layout in tank-local
+ * units for each screen pixel, so it scales cleanly with depth.
+ */
+export function drawTank(f: Frame, x: number, y: number, p: Palette, look: TankLook): [number, number] {
+  const k = scaleAt(y);
+  const z = y;
+  const fy = Math.round(y) - 1;
+  const len = 40 * k;
+  const tall = 16 * k;
+  const x0 = Math.floor(x - len / 2 - 22 * k);
+  const x1 = Math.ceil(x + len / 2 + 22 * k);
+  const dim = look.dead ? 0.42 : 1;
+  const col = (c: number) => (dim === 1 ? c : shade(c, dim));
+
+  for (let sy = fy - Math.ceil(tall); sy <= fy; sy++) {
+    for (let sx = x0; sx <= x1; sx++) {
+      const row = (fy - sy) / k;
+      const lx = ((sx - x) * look.facing) / k;
+      let c = 0;
+
+      if (row < 4 && Math.abs(lx) <= (row < 1 ? 15 : 18)) {
+        // Tracks with road wheels rolling past.
+        const wheel = (Math.floor(lx - look.tread + 100) % 5 + 5) % 5;
+        c = row >= 1 && row < 3 && wheel === 0 ? hex("#55524a") : hex("#25231f");
+      } else if (row >= 4 && row < 8) {
+        const frontEdge = row < 6 ? 17 : row < 7 ? 15 : 12;
+        if (lx >= -19 && lx <= frontEdge) {
+          c = row >= 7 ? p.tankHi : row < 5 ? p.tankLo : p.tank;
+          if (p.camo && hash(Math.floor(lx / 3), Math.floor(row / 2)) % 3 === 0) c = p.camo;
+          if (k > 0.55 && row >= 5 && row < 6.5 && lx > -4 && lx < -1) c = p.insignia;
+        }
+      }
+
+      if (!look.turretGone && row >= 8) {
+        const tx = ((sx - x) * look.turretFacing) / k + look.recoil * 0.3;
+        if (row < 12 && tx >= -8 && tx <= (row < 11 ? 7 : 5)) {
+          c = row >= 11 ? p.tankHi : p.tank;
+          if (p.camo && hash(Math.floor(tx / 3) + 7, Math.floor(row / 2)) % 3 === 0) c = p.camo;
+        } else if (row >= 12 && row < 13.5 && tx >= -5 && tx <= -2) {
+          c = p.tankLo;
+        }
+      }
+
+      if (c) f.plot(sx, sy, col(c), z);
+    }
+  }
+
+  // Barrel, angled by elevation, pulled back by recoil.
+  if (look.turretGone) return [x, fy];
+  const bl = (16 - look.recoil) * k;
+  const bx0 = x + look.turretFacing * 7 * k;
+  const by0 = fy - 9.5 * k;
+  const bx1 = bx0 + look.turretFacing * bl * Math.cos(look.elev);
+  const by1 = by0 - bl * Math.sin(look.elev);
+  f.line(bx0, by0, bx1, by1, col(p.tankLo), z + 0.05);
+  if (k > 0.7) f.line(bx0, by0 + 1, bx1 - look.turretFacing, by1 + 1, col(p.tankLo), z + 0.05);
+  if (look.flash) {
+    f.plot(bx1 + look.turretFacing, by1, FLASH_HOT, z + 0.1);
+    f.plot(bx1 + look.turretFacing * 2, by1, FLASH, z + 0.1);
+    f.plot(bx1 + look.turretFacing, by1 - 1, FLASH, z + 0.1);
+    f.plot(bx1 + look.turretFacing, by1 + 1, FLASH, z + 0.1);
+  }
+  return [bx1, by1];
+}
+
+/** Field gun with shield, wheel and trail. Returns the muzzle point. */
+export function drawGun(f: Frame, x: number, y: number, facing: number, elev: number, recoil: number, p: Palette, dead: boolean): [number, number] {
+  const k = scaleAt(y);
+  const z = y;
+  const fy = Math.round(y) - 1;
+  const dim = dead ? 0.45 : 1;
+  const metal = shade(p.tank, dim);
+  const dark = shade(hex("#222222"), dim);
+
+  f.line(x, fy - 2 * k, x - facing * 13 * k, fy, dark, z - 0.2);
+  const r = Math.max(1.5, 3 * k);
+  for (let j = -Math.ceil(r); j <= r; j++)
+    for (let i = -Math.ceil(r); i <= r; i++) {
+      const d = Math.hypot(i, j);
+      if (d <= r) f.plot(x + i, fy - r + j, d > r - 1.2 ? dark : metal, z);
+    }
+  f.rect(Math.round(x + facing * 2 * k), Math.round(fy - 9 * k), Math.max(1, Math.round(2 * k)), Math.max(2, Math.round(7 * k)), metal, z + 0.1);
+
+  const bl = (15 - recoil * 3) * k;
+  const bx0 = x + facing * 1 * k;
+  const by0 = fy - 5 * k;
+  const bx1 = bx0 + facing * bl * Math.cos(elev);
+  const by1 = by0 - bl * Math.sin(elev);
+  f.line(bx0, by0, bx1, by1, shade(p.tankLo, dim), z + 0.05);
+  if (k > 0.7) f.line(bx0, by0 + 1, bx1, by1 + 1, shade(p.tankLo, dim), z + 0.05);
+  return [bx1, by1];
+}

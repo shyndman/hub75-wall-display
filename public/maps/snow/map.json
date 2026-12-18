@@ -1,0 +1,826 @@
+{
+ "width": 512,
+ "height": 64,
+ "objects": [
+  {
+   "id": "000-buildings",
+   "kind": "building",
+   "x": 0,
+   "y": 13,
+   "w": 45,
+   "h": 34,
+   "ax": 27,
+   "ay": 0
+  },
+  {
+   "id": "001-sandbags-wire",
+   "kind": "hedgehog",
+   "x": 5,
+   "y": 44,
+   "w": 7,
+   "h": 4,
+   "ax": 63,
+   "ay": 113
+  },
+  {
+   "id": "002-trees-debris",
+   "kind": "debris",
+   "x": 9,
+   "y": 12,
+   "w": 1,
+   "h": 5,
+   "ax": 211,
+   "ay": 103
+  },
+  {
+   "id": "003-trees-debris",
+   "kind": "tree",
+   "x": 15,
+   "y": 9,
+   "w": 4,
+   "h": 12,
+   "ax": 187,
+   "ay": 62
+  },
+  {
+   "id": "004-trees-debris",
+   "kind": "debris",
+   "x": 19,
+   "y": 58,
+   "w": 7,
+   "h": 4,
+   "ax": 71,
+   "ay": 113
+  },
+  {
+   "id": "005-sandbags-wire",
+   "kind": "wire",
+   "x": 24,
+   "y": 55,
+   "w": 9,
+   "h": 7,
+   "ax": 97,
+   "ay": 103
+  },
+  {
+   "id": "006-trees-debris",
+   "kind": "debris",
+   "x": 25,
+   "y": 11,
+   "w": 1,
+   "h": 5,
+   "ax": 213,
+   "ay": 103
+  },
+  {
+   "id": "007-walls-fences",
+   "kind": "wall",
+   "x": 35,
+   "y": 36,
+   "w": 60,
+   "h": 27,
+   "ax": 120,
+   "ay": 0
+  },
+  {
+   "id": "008-sandbags-wire",
+   "kind": "wire",
+   "x": 46,
+   "y": 29,
+   "w": 22,
+   "h": 9,
+   "ax": 176,
+   "ay": 92
+  },
+  {
+   "id": "009-trees-debris",
+   "kind": "tree",
+   "x": 53,
+   "y": 11,
+   "w": 6,
+   "h": 14,
+   "ax": 28,
+   "ay": 62
+  },
+  {
+   "id": "010-trees-debris",
+   "kind": "tree",
+   "x": 62,
+   "y": 10,
+   "w": 3,
+   "h": 10,
+   "ax": 216,
+   "ay": 79
+  },
+  {
+   "id": "011-trees-debris",
+   "kind": "debris",
+   "x": 63,
+   "y": 22,
+   "w": 5,
+   "h": 2,
+   "ax": 148,
+   "ay": 113
+  },
+  {
+   "id": "012-craters-rubble",
+   "kind": "crater",
+   "x": 65,
+   "y": 39,
+   "w": 37,
+   "h": 10,
+   "ax": 0,
+   "ay": 92
+  },
+  {
+   "id": "013-trees-debris",
+   "kind": "tree",
+   "x": 67,
+   "y": 10,
+   "w": 8,
+   "h": 25,
+   "ax": 227,
+   "ay": 0
+  },
+  {
+   "id": "014-trees-debris",
+   "kind": "debris",
+   "x": 76,
+   "y": 30,
+   "w": 12,
+   "h": 5,
+   "ax": 215,
+   "ay": 103
+  },
+  {
+   "id": "015-buildings",
+   "kind": "building",
+   "x": 77,
+   "y": 7,
+   "w": 30,
+   "h": 24,
+   "ax": 109,
+   "ay": 36
+  },
+  {
+   "id": "016-walls-fences",
+   "kind": "wall",
+   "x": 85,
+   "y": 52,
+   "w": 59,
+   "h": 11,
+   "ax": 68,
+   "ay": 79
+  },
+  {
+   "id": "017-walls-fences",
+   "kind": "wall",
+   "x": 95,
+   "y": 30,
+   "w": 29,
+   "h": 13,
+   "ax": 65,
+   "ay": 62
+  },
+  {
+   "id": "018-craters-rubble",
+   "kind": "crater",
+   "x": 108,
+   "y": 40,
+   "w": 33,
+   "h": 9,
+   "ax": 199,
+   "ay": 92
+  },
+  {
+   "id": "019-trees-debris",
+   "kind": "tree",
+   "x": 108,
+   "y": 9,
+   "w": 3,
+   "h": 11,
+   "ax": 128,
+   "ay": 79
+  },
+  {
+   "id": "020-trees-debris",
+   "kind": "tree",
+   "x": 115,
+   "y": 10,
+   "w": 3,
+   "h": 8,
+   "ax": 62,
+   "ay": 103
+  },
+  {
+   "id": "021-craters-rubble",
+   "kind": "crater",
+   "x": 125,
+   "y": 32,
+   "w": 13,
+   "h": 4,
+   "ax": 79,
+   "ay": 113
+  },
+  {
+   "id": "022-trees-debris",
+   "kind": "debris",
+   "x": 128,
+   "y": 29,
+   "w": 3,
+   "h": 4,
+   "ax": 93,
+   "ay": 113
+  },
+  {
+   "id": "023-sandbags-wire",
+   "kind": "sandbags",
+   "x": 133,
+   "y": 46,
+   "w": 38,
+   "h": 9,
+   "ax": 0,
+   "ay": 103
+  },
+  {
+   "id": "024-buildings",
+   "kind": "building",
+   "x": 137,
+   "y": 25,
+   "w": 29,
+   "h": 14,
+   "ax": 35,
+   "ay": 62
+  },
+  {
+   "id": "025-trees-debris",
+   "kind": "debris",
+   "x": 138,
+   "y": 18,
+   "w": 4,
+   "h": 2,
+   "ax": 154,
+   "ay": 113
+  },
+  {
+   "id": "026-walls-fences",
+   "kind": "wall",
+   "x": 139,
+   "y": 21,
+   "w": 34,
+   "h": 10,
+   "ax": 38,
+   "ay": 92
+  },
+  {
+   "id": "027-trees-debris",
+   "kind": "tree",
+   "x": 140,
+   "y": 9,
+   "w": 2,
+   "h": 6,
+   "ax": 173,
+   "ay": 103
+  },
+  {
+   "id": "028-walls-fences",
+   "kind": "wall",
+   "x": 145,
+   "y": 59,
+   "w": 6,
+   "h": 4,
+   "ax": 97,
+   "ay": 113
+  },
+  {
+   "id": "029-trees-debris",
+   "kind": "debris",
+   "x": 153,
+   "y": 29,
+   "w": 20,
+   "h": 7,
+   "ax": 107,
+   "ay": 103
+  },
+  {
+   "id": "030-sandbags-wire",
+   "kind": "hedge",
+   "x": 164,
+   "y": 41,
+   "w": 40,
+   "h": 23,
+   "ax": 140,
+   "ay": 36
+  },
+  {
+   "id": "031-trees-debris",
+   "kind": "tree",
+   "x": 169,
+   "y": 9,
+   "w": 3,
+   "h": 8,
+   "ax": 66,
+   "ay": 103
+  },
+  {
+   "id": "032-buildings",
+   "kind": "building",
+   "x": 171,
+   "y": 23,
+   "w": 34,
+   "h": 19,
+   "ax": 181,
+   "ay": 36
+  },
+  {
+   "id": "033-walls-fences",
+   "kind": "wall",
+   "x": 183,
+   "y": 18,
+   "w": 5,
+   "h": 3,
+   "ax": 126,
+   "ay": 113
+  },
+  {
+   "id": "034-craters-rubble",
+   "kind": "crater",
+   "x": 190,
+   "y": 23,
+   "w": 9,
+   "h": 3,
+   "ax": 132,
+   "ay": 113
+  },
+  {
+   "id": "035-trees-debris",
+   "kind": "debris",
+   "x": 193,
+   "y": 10,
+   "w": 1,
+   "h": 4,
+   "ax": 104,
+   "ay": 113
+  },
+  {
+   "id": "036-sandbags-wire",
+   "kind": "sandbags",
+   "x": 197,
+   "y": 52,
+   "w": 27,
+   "h": 12,
+   "ax": 192,
+   "ay": 62
+  },
+  {
+   "id": "037-trees-debris",
+   "kind": "debris",
+   "x": 201,
+   "y": 33,
+   "w": 7,
+   "h": 5,
+   "ax": 228,
+   "ay": 103
+  },
+  {
+   "id": "038-craters-rubble",
+   "kind": "crater",
+   "x": 214,
+   "y": 44,
+   "w": 39,
+   "h": 12,
+   "ax": 0,
+   "ay": 79
+  },
+  {
+   "id": "039-buildings",
+   "kind": "building",
+   "x": 212,
+   "y": 11,
+   "w": 23,
+   "h": 12,
+   "ax": 40,
+   "ay": 79
+  },
+  {
+   "id": "040-buildings",
+   "kind": "building",
+   "x": 215,
+   "y": 30,
+   "w": 31,
+   "h": 13,
+   "ax": 95,
+   "ay": 62
+  },
+  {
+   "id": "041-sandbags-wire",
+   "kind": "sandbags",
+   "x": 219,
+   "y": 25,
+   "w": 13,
+   "h": 5,
+   "ax": 236,
+   "ay": 103
+  },
+  {
+   "id": "042-trees-debris",
+   "kind": "debris",
+   "x": 234,
+   "y": 61,
+   "w": 3,
+   "h": 2,
+   "ax": 159,
+   "ay": 113
+  },
+  {
+   "id": "043-sandbags-wire",
+   "kind": "sandbags",
+   "x": 236,
+   "y": 24,
+   "w": 11,
+   "h": 5,
+   "ax": 0,
+   "ay": 113
+  },
+  {
+   "id": "044-craters-rubble",
+   "kind": "crater",
+   "x": 246,
+   "y": 35,
+   "w": 14,
+   "h": 8,
+   "ax": 70,
+   "ay": 103
+  },
+  {
+   "id": "045-craters-rubble",
+   "kind": "crater",
+   "x": 262,
+   "y": 52,
+   "w": 32,
+   "h": 11,
+   "ax": 132,
+   "ay": 79
+  },
+  {
+   "id": "046-sandbags-wire",
+   "kind": "sandbags",
+   "x": 263,
+   "y": 36,
+   "w": 17,
+   "h": 11,
+   "ax": 165,
+   "ay": 79
+  },
+  {
+   "id": "047-craters-rubble",
+   "kind": "crater",
+   "x": 265,
+   "y": 24,
+   "w": 18,
+   "h": 5,
+   "ax": 12,
+   "ay": 113
+  },
+  {
+   "id": "048-craters-rubble",
+   "kind": "crater",
+   "x": 276,
+   "y": 29,
+   "w": 30,
+   "h": 10,
+   "ax": 73,
+   "ay": 92
+  },
+  {
+   "id": "049-trees-debris",
+   "kind": "debris",
+   "x": 283,
+   "y": 21,
+   "w": 5,
+   "h": 4,
+   "ax": 106,
+   "ay": 113
+  },
+  {
+   "id": "050-buildings",
+   "kind": "building",
+   "x": 284,
+   "y": 7,
+   "w": 18,
+   "h": 18,
+   "ax": 216,
+   "ay": 36
+  },
+  {
+   "id": "052-walls-fences",
+   "kind": "wall",
+   "x": 294,
+   "y": 51,
+   "w": 38,
+   "h": 13,
+   "ax": 127,
+   "ay": 62
+  },
+  {
+   "id": "053-trees-debris",
+   "kind": "debris",
+   "x": 295,
+   "y": 45,
+   "w": 17,
+   "h": 11,
+   "ax": 183,
+   "ay": 79
+  },
+  {
+   "id": "054-trees-debris",
+   "kind": "debris",
+   "x": 298,
+   "y": 29,
+   "w": 4,
+   "h": 4,
+   "ax": 112,
+   "ay": 113
+  },
+  {
+   "id": "055-buildings",
+   "kind": "building",
+   "x": 308,
+   "y": 23,
+   "w": 45,
+   "h": 26,
+   "ax": 181,
+   "ay": 0
+  },
+  {
+   "id": "056-trees-debris",
+   "kind": "debris",
+   "x": 321,
+   "y": 10,
+   "w": 1,
+   "h": 2,
+   "ax": 163,
+   "ay": 113
+  },
+  {
+   "id": "057-trees-debris",
+   "kind": "debris",
+   "x": 322,
+   "y": 46,
+   "w": 14,
+   "h": 5,
+   "ax": 31,
+   "ay": 113
+  },
+  {
+   "id": "058-craters-rubble",
+   "kind": "crater",
+   "x": 328,
+   "y": 24,
+   "w": 14,
+   "h": 5,
+   "ax": 46,
+   "ay": 113
+  },
+  {
+   "id": "059-walls-fences",
+   "kind": "fence",
+   "x": 332,
+   "y": 52,
+   "w": 53,
+   "h": 10,
+   "ax": 104,
+   "ay": 92
+  },
+  {
+   "id": "060-walls-fences",
+   "kind": "fence",
+   "x": 336,
+   "y": 19,
+   "w": 8,
+   "h": 4,
+   "ax": 117,
+   "ay": 113
+  },
+  {
+   "id": "061-trees-debris",
+   "kind": "tree",
+   "x": 342,
+   "y": 9,
+   "w": 1,
+   "h": 6,
+   "ax": 176,
+   "ay": 103
+  },
+  {
+   "id": "062-walls-fences",
+   "kind": "wall",
+   "x": 345,
+   "y": 21,
+   "w": 13,
+   "h": 6,
+   "ax": 178,
+   "ay": 103
+  },
+  {
+   "id": "063-buildings",
+   "kind": "building",
+   "x": 350,
+   "y": 6,
+   "w": 27,
+   "h": 16,
+   "ax": 0,
+   "ay": 62
+  },
+  {
+   "id": "064-craters-rubble",
+   "kind": "crater",
+   "x": 351,
+   "y": 27,
+   "w": 18,
+   "h": 6,
+   "ax": 192,
+   "ay": 103
+  },
+  {
+   "id": "066-buildings",
+   "kind": "building",
+   "x": 361,
+   "y": 18,
+   "w": 46,
+   "h": 30,
+   "ax": 73,
+   "ay": 0
+  },
+  {
+   "id": "067-walls-fences",
+   "kind": "fence",
+   "x": 363,
+   "y": 24,
+   "w": 11,
+   "h": 7,
+   "ax": 128,
+   "ay": 103
+  },
+  {
+   "id": "068-trees-debris",
+   "kind": "debris",
+   "x": 377,
+   "y": 14,
+   "w": 13,
+   "h": 10,
+   "ax": 158,
+   "ay": 92
+  },
+  {
+   "id": "069-walls-fences",
+   "kind": "hedgehog",
+   "x": 383,
+   "y": 51,
+   "w": 20,
+   "h": 13,
+   "ax": 166,
+   "ay": 62
+  },
+  {
+   "id": "070-trees-debris",
+   "kind": "debris",
+   "x": 392,
+   "y": 42,
+   "w": 20,
+   "h": 7,
+   "ax": 140,
+   "ay": 103
+  },
+  {
+   "id": "071-walls-fences",
+   "kind": "wall",
+   "x": 403,
+   "y": 38,
+   "w": 74,
+   "h": 25,
+   "ax": 0,
+   "ay": 36
+  },
+  {
+   "id": "072-buildings",
+   "kind": "building",
+   "x": 406,
+   "y": 7,
+   "w": 33,
+   "h": 25,
+   "ax": 75,
+   "ay": 36
+  },
+  {
+   "id": "073-trees-debris",
+   "kind": "debris",
+   "x": 414,
+   "y": 31,
+   "w": 9,
+   "h": 11,
+   "ax": 201,
+   "ay": 79
+  },
+  {
+   "id": "075-sandbags-wire",
+   "kind": "wire",
+   "x": 427,
+   "y": 38,
+   "w": 11,
+   "h": 8,
+   "ax": 85,
+   "ay": 103
+  },
+  {
+   "id": "076-trees-debris",
+   "kind": "tree",
+   "x": 436,
+   "y": 12,
+   "w": 4,
+   "h": 11,
+   "ax": 211,
+   "ay": 79
+  },
+  {
+   "id": "077-trees-debris",
+   "kind": "tree",
+   "x": 443,
+   "y": 14,
+   "w": 3,
+   "h": 10,
+   "ax": 172,
+   "ay": 92
+  },
+  {
+   "id": "078-trees-debris",
+   "kind": "debris",
+   "x": 454,
+   "y": 13,
+   "w": 1,
+   "h": 5,
+   "ax": 61,
+   "ay": 113
+  },
+  {
+   "id": "079-sandbags-wire",
+   "kind": "wire",
+   "x": 463,
+   "y": 33,
+   "w": 22,
+   "h": 9,
+   "ax": 39,
+   "ay": 103
+  },
+  {
+   "id": "080-sandbags-wire",
+   "kind": "fence",
+   "x": 464,
+   "y": 21,
+   "w": 14,
+   "h": 2,
+   "ax": 165,
+   "ay": 113
+  },
+  {
+   "id": "081-sandbags-wire",
+   "kind": "wire",
+   "x": 479,
+   "y": 55,
+   "w": 11,
+   "h": 7,
+   "ax": 161,
+   "ay": 103
+  },
+  {
+   "id": "082-trees-debris",
+   "kind": "tree",
+   "x": 480,
+   "y": 9,
+   "w": 3,
+   "h": 12,
+   "ax": 64,
+   "ay": 79
+  },
+  {
+   "id": "083-trees-debris",
+   "kind": "debris",
+   "x": 479,
+   "y": 25,
+   "w": 5,
+   "h": 3,
+   "ax": 142,
+   "ay": 113
+  },
+  {
+   "id": "084-buildings",
+   "kind": "building",
+   "x": 486,
+   "y": 11,
+   "w": 26,
+   "h": 35,
+   "ax": 0,
+   "ay": 0
+  }
+ ]
+}

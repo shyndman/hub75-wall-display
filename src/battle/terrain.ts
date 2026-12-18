@@ -111,7 +111,7 @@ export class MapObject {
   readonly depth: Int16Array;
   readonly colH: Uint8Array;
   mass = 0;
-  readonly mass0: number;
+  mass0: number;
   collapsed = false;
   burning = 0;
   constructor(
@@ -145,6 +145,18 @@ export class MapObject {
     this.mass = mass;
   }
 }
+
+/** A sandbag wall being built: its object, finished look, and the order bags go down. */
+export interface SandbagJob {
+  obj: MapObject;
+  plan: Uint32Array;
+  bags: number[][];
+  next: number;
+}
+
+const SANDBAG = hex("#9c8558");
+const SANDBAG_LIGHT = hex("#b8a070");
+const SANDBAG_SEAM = hex("#6e5c3c");
 
 export interface Hit {
   x: number;
@@ -350,6 +362,48 @@ export class Terrain {
       this.dirty = true;
     }
     return removed;
+  }
+
+  /**
+   * Lay out a sandbag wall standing on ground row y, running `len` pixels from
+   * x in direction `dir`. It starts empty; placeBag adds it bag by bag.
+   */
+  startSandbags(x: number, y: number, dir: number, len: number, height: number): SandbagJob {
+    const x0 = dir > 0 ? x : x - len + 1;
+    const plan = new Uint32Array(len * height);
+    const bags: number[][] = [];
+    const bw = len >= 6 ? 3 : 2;
+    for (let r = 0; r < height; r++) {
+      const cy = height - 1 - r;
+      const row: number[][] = [];
+      for (let start = r % 2 ? -Math.floor(bw / 2) : 0; start < len; start += bw) {
+        const bag: number[] = [];
+        for (let i = Math.max(0, start); i < Math.min(len, start + bw); i++) {
+          const k = cy * len + i;
+          plan[k] = i === start + bw - 1 ? SANDBAG_SEAM : r === height - 1 ? SANDBAG_LIGHT : SANDBAG;
+          bag.push(k);
+        }
+        if (bag.length) row.push(bag);
+      }
+      // Bags go down starting from the builder's end.
+      bags.push(...(dir > 0 ? row : row.reverse()));
+    }
+    const obj = new MapObject("sandbags", x0, y - height + 1, len, height, new Uint32Array(len * height), y);
+    this.objects.push(obj);
+    this.dirty = true;
+    return { obj, plan, bags, next: 0 };
+  }
+
+  /** Put down the next bag; returns true once the wall is finished. */
+  placeBag(job: SandbagJob) {
+    const bag = job.bags[job.next++];
+    if (bag) {
+      for (const k of bag) job.obj.px[k] = job.plan[k];
+      job.obj.recompute();
+      job.obj.mass0 = Math.max(job.obj.mass0, job.obj.mass);
+      this.dirty = true;
+    }
+    return job.next >= job.bags.length;
   }
 
   /** Scorched hole in the ground, flattened by perspective. */

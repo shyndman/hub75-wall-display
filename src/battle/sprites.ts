@@ -56,7 +56,7 @@ export const PALETTES: [Palette, Palette] = [
   },
 ];
 
-export type Pose = "stand" | "aim" | "walk" | "run" | "crouch" | "prone" | "crawl" | "mg" | "climb" | "throw" | "sit" | "dead" | "tumble";
+export type Pose = "stand" | "aim" | "walk" | "run" | "crouch" | "prone" | "crawl" | "mg" | "climb" | "throw" | "sit" | "build" | "dead" | "tumble";
 
 /** Column of a template the body is centred on: the mean x of helmet and coat pixels. */
 const anchors = new Map<string[], number>();
@@ -197,7 +197,7 @@ export function drawSoldier(
   const front = col(tw - 1);
   let legLen = Math.max(1, Math.round(h * 0.4));
   const torso = Math.max(1, h - headS - legLen);
-  const crouched = pose === "crouch";
+  const crouched = pose === "crouch" || pose === "build";
   if (crouched) legLen = Math.max(1, Math.round(legLen * 0.45));
   // Walk cycle: 0 and 2 are contact frames (feet apart, body dips), 1 and 3 passing.
   const striding = pose === "walk" || pose === "run";
@@ -282,6 +282,15 @@ export function drawSoldier(
   // Rifle.
   const gl = Math.max(2, Math.round(h * 0.45));
   const gunRow = shoulder + (headS === 2 ? 1 : 0);
+  if (pose === "build") {
+    // Kneeling, heaving a sandbag into place.
+    const bag = hex("#9c8558");
+    const by = hip - (Math.floor(phase * 2) % 2);
+    f.line(front, shoulder + 1, front + facing, by, coat, z);
+    f.plot(front + facing * 2, by, bag, z);
+    f.plot(front + facing * 2, by + 1, bag, z);
+    return [front + facing * 2, by];
+  }
   if (pose === "aim" || crouched) {
     for (let i = 1; i <= gl; i++) f.plot(front + facing * i, gunRow, p.gun, z);
     const mx = front + facing * (gl + 1);

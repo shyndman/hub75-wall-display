@@ -1,8 +1,10 @@
 import { H, W, chance, clamp, dirOf, groundDist, hex, mix, pick, rnd, scaleAt, type Team } from "./core";
+import { Command } from "./command";
+import { Crate, Dog, Plane } from "./events";
 import { Frame } from "./frame";
 import { Lights, Particles, Shockwaves, Snowfall, ambientAt, present } from "./fx";
 import { PALETTES, drawTank } from "./sprites";
-import { MapObject, Terrain, type Hit, type Kind } from "./terrain";
+import { MapObject, Terrain, WALK_TOP, type Hit, type Kind } from "./terrain";
 import { Gun, Soldier, Tank, type Order } from "./units";
 
 interface Tracer {
@@ -91,7 +93,7 @@ export interface MapData {
   objects: { kind: Kind; x: number; y: number; w: number; h: number; px: Uint32Array }[];
 }
 
-const DAY_LENGTH = 900;
+const DAY_LENGTH = 1800;
 const MAX_WAVES = 5;
 const SMOKE = [hex("#3b3836"), hex("#57524e"), hex("#78726c")];
 const DIRT = hex("#4e3e30");
@@ -130,7 +132,13 @@ export class World {
   shake = 0;
   visibility = 1;
   darkness = 0;
-  private wind = 3;
+  wind = 3;
+  readonly commands: [Command, Command] = [new Command(0), new Command(1)];
+  planes: Plane[] = [];
+  crates: Crate[] = [];
+  dog = new Dog(-10, 50);
+  private nextAir = 0;
+  private lastFlareT = -99;
 
   constructor(private readonly data: MapData) {
     this.reset();
@@ -170,6 +178,10 @@ export class World {
     this.respawnAt = [-1, -1];
     this.markerOut = [false, false];
     this.wavesFought = 0;
+    this.planes = [];
+    this.crates = [];
+    this.dog = new Dog(-10, 50);
+    this.nextAir = this.t + rnd(150, 300);
 
     this.guns = [new Gun(0, 10, 61), new Gun(1, W - 11, 61)];
     for (const g of this.guns) {
@@ -189,6 +201,7 @@ export class World {
   }
 
   private spawnArmy(team: Team, first: boolean) {
+    this.commands[team].deploy(this);
     const dir = dirOf(team);
     const edge = team === 0 ? -6 : W + 6;
     for (let q = 0; q < 2; q++) {
@@ -302,7 +315,7 @@ export class World {
     const sz = isTank ? shooter.muzzleZ - 1 : shooter.eyeZ;
     const aimZ = target.lift + rnd(0.15, 0.95) * target.h * target.exposure;
     const dist = groundDist(shooter.x, shooter.y, target.x, target.y);
-    const base = isTank ? 0.05 : shooter.role === "mg" ? 0.035 : 0.07;
+    const base = isTank ? 0.04 : shooter.role === "mg" ? 0.025 : 0.045;
     const acc = base * clamp(1.25 - dist / 230, 0.12, 1) * (isTank ? 1 : 1 - shooter.supp * 0.5) * (target.moving ? 0.7 : 1);
 
     const hit = this.terrain.trace(shooter.x, shooter.y, sz, target.x, target.y, aimZ, 3, true);
@@ -365,6 +378,47 @@ export class World {
       bright: s.role === "mg" || chance(0.3),
       arrive: () => (hit ? this.chip(hit) : this.puff(end.x, end.y)),
     });
+  }
+
+  /** One round of a strafing run hits the ground: friend or foe, it doesn't care. */
+  strafeHit(x: number, y: number, team: Team) {
+    const g = this.terrain.groundColour(x, y);
+    // A spurt of dirt and snow, and a spark you can see at night.
+    for (let i = 0; i < 5; i++)
+      this.particles.add({ kind: "chunk", x, y, z: 0, vx: rnd(-8, 8), vy: rnd(-2, 2), vz: rnd(25, 45), c: chance(0.5) ? mix(g, hex("#ffffff"), 0.3) : DIRT, life: 1.5, stamp: chance(0.3) });
+    this.particles.add({ kind: "spark", x, y, z: 0.5, vx: rnd(-6, 6), vz: rnd(5, 15), c: hex("#ffe8a0"), life: 0.2 });
+    this.timed.push({ x, y, r: 6, c: hex("#ffd080"), i: 1.4, age: 0, life: 0.08 });
+    const o = this.terrain.objectAt(x, y);
+    if (o && chance(0.5)) this.terrain.carve(o, x, y - rnd(0, 4), 1, 0.8);
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      const d = groundDist(s.x, s.y, x, y);
+      if (d < 2 && !s.inCover(this) && chance(0.3)) s.hit(this, team);
+      else if (d < 12) {
+        s.supp = Math.min(1.2, s.supp + 0.15);
+        s.fear = Math.min(1, s.fear + 0.05);
+        s.diveT = Math.max(s.diveT, 1.5);
+      }
+    }
+    for (const t of this.tanks) if (groundDist(t.x, t.y, x, y) < 10 * t.k && chance(0.1)) t.damage(this, 0.3, team);
+  }
+
+  /** Now and then a plane: a fighter strafing the enemy line, or a supply drop. */
+  private scheduleAir() {
+    if (this.t < this.nextAir) return;
+    this.nextAir = this.t + rnd(420, 720);
+    const team: Team = chance(0.5) ? 0 : 1;
+    const dir = dirOf(team);
+    const foes = this.soldiers.filter((s) => s.team !== team && s.alive && s.role !== "crew");
+    const friends = this.soldiers.filter((s) => s.team === team && s.alive && s.role !== "crew");
+    if (foes.length && chance(0.6)) {
+      const t = pick(foes);
+      this.planes.push(new Plane("fighter", team, dir, t.y, t.x - dir * 35, t.x + dir * 25));
+    } else if (friends.length) {
+      const f = pick(friends);
+      const y = clamp(f.y + rnd(-3, 3), WALK_TOP, H - 2);
+      this.planes.push(new Plane("transport", team, chance(0.5) ? 1 : -1, y, f.x - dir * 12, f.x - dir * 4));
+    }
   }
 
   /** A bullet strikes cover: stone chips and the odd pixel knocked loose. */
@@ -480,9 +534,11 @@ export class World {
     if (marker) this.markerOut[s.team] = true;
   }
 
+  /** Up goes a flare, unless one is still burning or went up recently. */
   fireFlare(s: Soldier) {
-    if (this.t < this.flareReadyAt[s.team] || this.flares.length) return;
-    this.flareReadyAt[s.team] = this.t + 16;
+    if (this.t < this.flareReadyAt[s.team] || this.t < this.lastFlareT + 60 || this.flares.length) return;
+    this.flareReadyAt[s.team] = this.t + 60;
+    this.lastFlareT = this.t;
     this.flares.push({ x: s.x, y: s.y, z: s.h, vx: dirOf(s.team) * rnd(3, 7), vz: 42, t: 0 });
   }
 
@@ -632,10 +688,17 @@ export class World {
       fn();
     }
 
+    for (const c of this.commands) c.update(this);
     for (const s of this.soldiers) s.update(dt, this);
     for (const t of this.tanks) t.update(dt, this);
     for (const g of this.guns) g.update(dt, this);
     this.updateProjectiles(dt);
+    this.scheduleAir();
+    for (const p of this.planes) p.update(dt, this);
+    this.planes = this.planes.filter((p) => !p.done);
+    for (const c of this.crates) c.update(dt, this);
+    this.crates = this.crates.filter((c) => !c.taken);
+    this.dog.update(dt, this);
     this.updateEmitters(dt);
     this.particles.update(dt, this.wind, this.terrain);
     this.waves.update(dt);
@@ -651,7 +714,7 @@ export class World {
     for (const team of [0, 1] as const) {
       const active = this.soldiers.some((s) => s.team === team && s.alive && s.role !== "crew");
       if (!active && this.respawnAt[team] < 0) {
-        this.respawnAt[team] = this.t + 40;
+        this.respawnAt[team] = this.t + 60;
         this.wavesFought++;
       }
       if (this.respawnAt[team] >= 0 && this.t >= this.respawnAt[team] && !this.resetting) {
@@ -787,7 +850,10 @@ export class World {
     for (const g of this.guns) g.draw(f, this);
     for (const t of this.tanks) t.draw(f, this);
     for (const s of this.soldiers) s.draw(f, this);
+    this.dog.draw(f);
+    for (const c of this.crates) c.draw(f);
     this.particles.draw(f, L);
+    for (const p of this.planes) p.draw(f, this);
 
     for (const tr of this.tracers) {
       const u = tr.t / tr.dur;

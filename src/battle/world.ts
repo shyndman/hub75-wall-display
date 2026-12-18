@@ -195,12 +195,17 @@ export class World {
       const squad = ++this.squadIds;
       const lane: [number, number] = q === 0 ? [28, 44] : [45, 62];
       this.squadSizes.set(squad, 5);
-      for (let j = 0; j < 5; j++) {
-        const s = new Soldier(team, squad, j === 2 ? "mg" : "rifle", edge - dir * rnd(0, first ? 30 : 50), rnd(...lane));
+      // Leader, two riflemen, and an MG team (gunner + assistant).
+      const roles = ["rifle", "rifle", "mg", "ammo", "rifle"] as const;
+      const squadMen = roles.map((role, j) => {
+        const s = new Soldier(team, squad, role, edge - dir * rnd(0, first ? 30 : 50), rnd(...lane));
         s.leader = j === 0;
         s.dest = { x: (team === 0 ? 0 : W) + dir * rnd(30, 75), y: clamp(s.y + rnd(-3, 3), lane[0], lane[1]) };
-        this.soldiers.push(s);
-      }
+        return s;
+      });
+      squadMen[2].partner = squadMen[3];
+      squadMen[3].partner = squadMen[2];
+      this.soldiers.push(...squadMen);
     }
     if (!this.tanks.some((t) => t.team === team && !t.dead)) {
       this.tanks.push(new Tank(team, team === 0 ? -28 : W + 28, rnd(40, 54)));
@@ -265,6 +270,15 @@ export class World {
 
   onDeath(s: Soldier, by: Team) {
     this.kills[by]++;
+    for (const f of this.soldiers) {
+      if (f.team === s.team && f.alive && groundDist(f.x, f.y, s.x, s.y) < 35) f.fear = Math.min(1, f.fear + 0.3);
+    }
+    // The assistant takes over the gun.
+    if (s.role === "mg" && s.partner?.alive) {
+      s.partner.role = "mg";
+      s.partner.mgSetup = 0;
+      s.partner.partner = null;
+    }
     if (!s.leader) return;
     s.leader = false;
     this.later.push({
@@ -310,6 +324,7 @@ export class World {
     for (const e of this.soldiers) {
       if (e.team === team || !e.alive || groundDist(e.x, e.y, target.x, target.y) > 9) continue;
       e.supp = Math.min(1.2, e.supp + (heavy ? 0.1 : 0.05) * (e.inCover(this) ? 0.6 : 1));
+      e.fear = Math.min(1, e.fear + (heavy ? 0.04 : 0.02));
     }
 
     const mz = isTank ? sz : sz - 0.5;
@@ -510,7 +525,7 @@ export class World {
       const h = y1 - y0 + 1;
       const px = new Uint32Array(w * h);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (s.z[(y0 + y) * W + x0 + x] >= 0) px[y * w + x] = s.px[(y0 + y) * W + x0 + x];
-      this.terrain.objects.push(new MapObject("wreck", x0, y0, w, h, px));
+      this.terrain.objects.push(new MapObject("wreck", x0, y0, w, h, px, Math.round(t.y)));
       this.terrain.markDirty();
     }
     this.tanks = this.tanks.filter((x) => x !== t);
@@ -545,9 +560,11 @@ export class World {
 
     for (const o of this.terrain.objects) {
       if (x + R < o.x || x - R > o.x + o.w || sy + R < o.y || sy - R > o.foot) continue;
+      // Only parts of the object standing near the blast's ground row are hit.
       const col = clamp(Math.round(x) - o.x, 0, o.w - 1);
-      const b = o.base[col];
-      if (b >= 0 && Math.abs(b - y) > R * 0.6 + 5) continue;
+      let near = Infinity;
+      for (let cy = 0; cy < o.h; cy++) if (o.px[cy * o.w + col] >>> 24) near = Math.min(near, Math.abs(o.depth[cy * o.w + col] - y));
+      if (near > R * 0.6 + 5) continue;
       const bits = this.terrain.carve(o, x, sy - R * 0.2, R * 0.8, 1);
       if (!bits.length) continue;
       for (let i = 0; i < Math.min(40, bits.length); i++) {
@@ -573,6 +590,7 @@ export class World {
         u.hit(this, team);
       } else if (d < R * 3.5) {
         u.supp = Math.min(1.2, u.supp + (1 - d / (R * 3.5)) * 1.1);
+        u.fear = Math.min(1, u.fear + (1 - d / (R * 3.5)) * 0.5);
         u.diveT = Math.max(u.diveT, 1);
       }
     }
@@ -633,7 +651,7 @@ export class World {
     for (const team of [0, 1] as const) {
       const active = this.soldiers.some((s) => s.team === team && s.alive && s.role !== "crew");
       if (!active && this.respawnAt[team] < 0) {
-        this.respawnAt[team] = this.t + 15;
+        this.respawnAt[team] = this.t + 40;
         this.wavesFought++;
       }
       if (this.respawnAt[team] >= 0 && this.t >= this.respawnAt[team] && !this.resetting) {
@@ -762,7 +780,7 @@ export class World {
       for (let cy = 0; cy < o.h; cy++) {
         for (let cx = 0; cx < o.w; cx++) {
           const c = o.px[cy * o.w + cx];
-          if (c >>> 24) f.plot(o.x + cx, o.y + cy, c, o.base[cx]);
+          if (c >>> 24) f.plot(o.x + cx, o.y + cy, c, o.depth[cy * o.w + cx]);
         }
       }
     }

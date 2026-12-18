@@ -65,6 +65,9 @@ const HEIGHT_CAP: Partial<Record<Kind, number>> = {
 /** Only these stop a walker; everything else gets climbed over. */
 const IMPASSABLE: Partial<Record<Kind, true>> = { building: true, wreck: true };
 
+/** Extra path cost per obstacle cell climbed over. */
+const CLIMB_COST = 12;
+
 /** Soldiers keep to the ground nearer than this row. */
 export const WALK_TOP = 22;
 
@@ -79,8 +82,33 @@ export const CRUSHABLE: Partial<Record<Kind, true>> = {
   rubble: true,
 };
 
+/**
+ * The ground row each pixel's surface stands on. Surfaces are taken as upright,
+ * so a vertical run of pixels stands on the row of its bottom pixel. A low
+ * obstacle can only be so tall, so pixels higher above their run's bottom than
+ * that belong to a part of it receding behind, standing that height below them.
+ */
+function surfaceDepths(kind: Kind, y: number, w: number, h: number, px: Uint32Array) {
+  const out = new Int16Array(w * h).fill(-1);
+  const cap = HEIGHT_CAP[kind];
+  for (let cx = 0; cx < w; cx++) {
+    let bottom = -1;
+    for (let cy = h - 1; cy >= 0; cy--) {
+      const i = cy * w + cx;
+      if (!(px[i] >>> 24)) {
+        bottom = -1;
+        continue;
+      }
+      if (bottom < 0) bottom = y + cy;
+      out[i] = cap ? Math.min(bottom, Math.round(y + cy + cap * bodyH(bottom))) : bottom;
+    }
+  }
+  return out;
+}
+
 export class MapObject {
-  readonly base: Int16Array;
+  /** Per-pixel ground row (depth), fixed at creation so damage never shifts what is left. */
+  readonly depth: Int16Array;
   readonly colH: Uint8Array;
   mass = 0;
   readonly mass0: number;
@@ -93,14 +121,15 @@ export class MapObject {
     readonly w: number,
     readonly h: number,
     readonly px: Uint32Array,
+    flatDepth?: number,
   ) {
-    this.base = new Int16Array(w);
+    this.depth = flatDepth === undefined ? surfaceDepths(kind, y, w, h, px) : new Int16Array(w * h).fill(flatDepth);
     this.colH = new Uint8Array(w);
     this.recompute();
     this.mass0 = this.mass;
   }
 
-  /** Bottom row of the object, used for draw order and depth. */
+  /** Bottom row of the object's bounding box. */
   get foot() {
     return this.y + this.h;
   }
@@ -108,15 +137,8 @@ export class MapObject {
   recompute() {
     let mass = 0;
     for (let cx = 0; cx < this.w; cx++) {
-      let lowest = -1;
       let n = 0;
-      for (let cy = 0; cy < this.h; cy++) {
-        if (this.px[cy * this.w + cx] >>> 24) {
-          lowest = cy;
-          n++;
-        }
-      }
-      this.base[cx] = lowest < 0 ? -1 : this.y + lowest;
+      for (let cy = 0; cy < this.h; cy++) if (this.px[cy * this.w + cx] >>> 24) n++;
       this.colH[cx] = n;
       mass += n;
     }
@@ -162,22 +184,27 @@ export class Terrain {
     this.height.fill(0);
     this.owner.fill(-1);
 
+    // Every pixel stands on its own ground row; how far above it the pixel is
+    // gives the obstacle's height there.
     this.objects.forEach((o, k) => {
       const thick = THICK[o.kind];
-      const cap = HEIGHT_CAP[o.kind];
-      for (let cx = 0; cx < o.w; cx++) {
-        const b = o.base[cx];
-        if (b < 0) continue;
-        const x = o.x + cx;
-        if (x < 0 || x >= W) continue;
-        const h = cap ? Math.min(o.colH[cx], cap * bodyH(b)) : o.colH[cx];
-        for (let d = 0; d < thick; d++) {
-          const y = b - d;
-          if (y < HORIZON || y >= H) continue;
-          const i = y * W + x;
-          if (h > this.height[i]) {
-            this.height[i] = h;
-            this.owner[i] = k;
+      if (!thick) return;
+      for (let cy = 0; cy < o.h; cy++) {
+        for (let cx = 0; cx < o.w; cx++) {
+          const p = cy * o.w + cx;
+          if (!(o.px[p] >>> 24)) continue;
+          const x = o.x + cx;
+          if (x < 0 || x >= W) continue;
+          const d = o.depth[p];
+          const above = d - (o.y + cy) + 1;
+          for (let t = 0; t < thick; t++) {
+            const gy = d - t;
+            if (gy < HORIZON || gy >= H) continue;
+            const i = gy * W + x;
+            if (above > this.height[i]) {
+              this.height[i] = above;
+              this.owner[i] = k;
+            }
           }
         }
       }
@@ -303,18 +330,19 @@ export class Terrain {
     return removed;
   }
 
-  /** Press columns [sx0, sx1] of an object down to `keep` pixels (under a tank). */
-  flatten(o: MapObject, sx0: number, sx1: number, keep: number): number[] {
+  /**
+   * Press an object flat under a tank: in columns [sx0, sx1], pixels standing on
+   * ground rows [gy0, gy1] are removed, except the bottom row as a rubble stub.
+   */
+  flatten(o: MapObject, sx0: number, sx1: number, gy0: number, gy1: number): number[] {
     const removed: number[] = [];
     for (let cx = Math.max(0, sx0 - o.x); cx <= Math.min(o.w - 1, sx1 - o.x); cx++) {
-      let seen = 0;
-      for (let cy = o.h - 1; cy >= 0; cy--) {
+      for (let cy = 0; cy < o.h; cy++) {
         const i = cy * o.w + cx;
-        if (!(o.px[i] >>> 24)) continue;
-        if (++seen > keep) {
-          removed.push(o.px[i]);
-          o.px[i] = 0;
-        }
+        const d = o.depth[i];
+        if (!(o.px[i] >>> 24) || d < gy0 || d > gy1 || d === o.y + cy) continue;
+        removed.push(o.px[i]);
+        o.px[i] = 0;
       }
     }
     if (removed.length) {
@@ -495,7 +523,8 @@ export class Terrain {
           if (closed[j] || !this.walkable(j)) continue;
           // No squeezing diagonally past a solid corner.
           if (dx && dy && (!this.walkable(y * W + nx) || !this.walkable(ny * W + x))) continue;
-          const c = cost[i] + (dx && dy ? 1.41 : 1);
+          // Climbing over a wall is slow and exposed: go around when it's not far.
+          const c = cost[i] + (dx && dy ? 1.41 : 1) + (this.height[j] > 0.5 ? CLIMB_COST : 0);
           if (c >= cost[j]) continue;
           cost[j] = c;
           prev[j] = i;

@@ -4,7 +4,7 @@ import { PALETTES, drawGun, drawShout, drawSoldier, drawTank, type Pose } from "
 import { CRUSHABLE, WALK_TOP, type MapObject } from "./terrain";
 import type { World } from "./world";
 
-export type OrderKind = "advance" | "hold" | "retreat" | "contact" | "incoming";
+export type OrderKind = "advance" | "hold" | "retreat" | "flank" | "contact" | "incoming";
 
 export interface Order {
   id: number;
@@ -14,14 +14,19 @@ export interface Order {
   x: number;
   y: number;
   hops: number;
+  /** Flank orders: ids of the soldiers sent around; everyone else covers them. */
+  picks?: number[];
 }
 
 type State = "move" | "cover" | "pinned" | "retreat" | "crew" | "dying" | "flying" | "dead" | "fled";
-type Role = "rifle" | "mg" | "crew";
+/** An MG team is a gunner ("mg") and his assistant ("ammo"). */
+type Role = "rifle" | "mg" | "ammo" | "crew";
 
 const BLOOD = hex("#6e1414");
 
 export class Soldier {
+  private static nextId = 1;
+  readonly id = Soldier.nextId++;
   x: number;
   y: number;
   facing: number;
@@ -59,8 +64,17 @@ export class Soldier {
   /** What this soldier does when the line goes quiet: 0 nothing, 1 eats, 2 smokes. */
   readonly habit = pick([0, 1, 1, 2, 2] as const);
   private readonly seed = rnd(0, 10);
-  private patience = rnd(12, 30);
-  private pushAfter = rnd(45, 100);
+  /** 0..1: near misses, blasts and friends dying make a soldier careful. */
+  fear = 0;
+  /** MG gunner: 0..1 progress setting the gun up; it only fires at 1. */
+  mgSetup = 0;
+  /** The other half of an MG team. */
+  partner: Soldier | null = null;
+  /** Until this time, keep enemy heads down for a flanking pair. */
+  private coverFireUntil = 0;
+  private gait: "walk" | "run" | "crawl" = "walk";
+  private patience = rnd(30, 90);
+  private pushAfter = rnd(90, 240);
   deadT = 0;
   fly = { vx: 0, vy: 0, vz: 0, z: 0, spin: 0 };
   gun: Gun | null = null;
@@ -71,7 +85,7 @@ export class Soldier {
   constructor(
     readonly team: Team,
     readonly squad: number,
-    readonly role: Role,
+    public role: Role,
     x: number,
     y: number,
   ) {
@@ -96,6 +110,7 @@ export class Soldier {
         return 0.62;
       case "prone":
       case "crawl":
+      case "mg":
       case "dead":
         return 0.3;
       default:
@@ -143,8 +158,19 @@ export class Soldier {
     }
     if (o.squad !== this.squad || o.id <= this.orderId) return;
     this.orderId = o.id;
-    this.order = o.kind;
     this.lastOrderT = w.t;
+    if (o.kind === "flank") {
+      // Picked: work around the side. Everyone else: keep their heads down.
+      this.order = "hold";
+      if (o.picks?.includes(this.id)) {
+        const c = this.findCoverNear(w, o.x, o.y, 14);
+        if (c) this.goTo(c);
+      } else {
+        this.coverFireUntil = w.t + 60;
+      }
+    } else {
+      this.order = o.kind;
+    }
     if (o.hops < 3) {
       this.relay = { ...o, hops: o.hops + 1 };
       this.relayAt = w.t + rnd(0.35, 0.7);
@@ -182,6 +208,12 @@ export class Soldier {
     }
 
     this.supp = Math.max(0, this.supp - dt * (this.inCover(w) ? 0.15 : 0.1));
+    this.fear = Math.max(0, this.fear - dt * 0.008);
+    if (this.role === "mg" && !this.moving && this.state !== "retreat") {
+      // Setting up the gun takes a while; twice as long without the assistant.
+      const helped = this.partner?.alive && groundDist(this.x, this.y, this.partner.x, this.partner.y) < 6;
+      this.mgSetup = Math.min(1, this.mgSetup + dt / (helped ? 20 : 40));
+    }
     this.flashT -= dt;
     this.shoutT -= dt;
     this.peekT -= dt;
@@ -294,6 +326,14 @@ export class Soldier {
       return;
     }
 
+    // The assistant stays with his gunner.
+    const gunner = this.role === "ammo" ? this.partner : null;
+    if (gunner?.alive && !gunner.moving && groundDist(this.x, this.y, gunner.x, gunner.y) > 4) {
+      this.goTo({ x: gunner.x - dirOf(this.team) * 2.5, y: clamp(gunner.y + 0.6, WALK_TOP, H - 1) });
+      return;
+    }
+    if (gunner?.alive) return;
+
     // In cover.
     this.holdT += 0.27;
     if (!this.target) this.idleT += 0.27;
@@ -306,7 +346,7 @@ export class Soldier {
     }
 
     // Long quiet: go looking for the enemy where they were last heard of.
-    if (this.idleT > 60 && this.order !== "retreat") {
+    if (this.idleT > 150 && this.order !== "retreat") {
       const prey = w.nearestEnemy(this.team, this.x, this.y);
       if (prey) {
         this.idleT = 0;
@@ -318,10 +358,12 @@ export class Soldier {
 
     // Stay put a good while; under fire, only move when the squad pushes.
     const contact = w.t - this.contactT < 20;
-    const wait = this.order === "advance" ? this.patience * (contact ? 0.6 : 1) : this.patience * 3;
-    const advance = this.order === "advance" || this.idleT > 40;
+    const wait = this.order === "advance" ? this.patience * (contact ? 0.8 : 1) : this.patience * 3;
+    const advance = this.order === "advance" || this.idleT > 90;
     const overwatch = this.role === "mg" && this.target !== null;
-    if (advance && !overwatch && this.supp < 0.3 && this.holdT > wait) {
+    // Scared men only move up with their leader close by.
+    const nerve = this.fear < 0.6 || w.soldiers.some((s) => s.leader && s.team === this.team && s.squad === this.squad && groundDist(s.x, s.y, this.x, this.y) < 25);
+    if (advance && nerve && !overwatch && this.supp < 0.3 && this.holdT > wait) {
       const c = this.findCover(w, 12, 50, 10);
       if (c) this.goTo(c);
       else this.goTo({ x: clamp(this.x + dirOf(this.team) * rnd(10, 20), 6, W - 6), y: clamp(this.y + rnd(-4, 4), WALK_TOP, H - 2) });
@@ -333,21 +375,23 @@ export class Soldier {
     const squad = w.soldiers.filter((s) => s.team === this.team && s.squad === this.squad && s.alive && s.role !== "crew");
     const total = w.squadSize(this.team, this.squad);
     let kind: OrderKind = this.order;
+    const contact = w.t - this.contactT < 20;
 
     if (squad.length / total <= 0.35) kind = "retreat";
     else if (this.order !== "retreat") {
       const supp = squad.reduce((a, s) => a + s.supp, 0) / squad.length;
-      const contact = w.t - this.contactT < 20;
       const since = w.t - this.lastOrderT;
       // Hold under fire; now and then the squad works up the nerve to push.
       if (!contact) kind = "advance";
       else if (supp > 0.4) kind = "hold";
       else if (this.order === "hold" && since > this.pushAfter) kind = "advance";
-      else if (this.order === "advance" && since > 20) kind = "hold";
+      else if (this.order === "advance" && since > 30) kind = "hold";
     }
 
     if (kind !== this.order) {
-      this.pushAfter = rnd(45, 100);
+      this.pushAfter = rnd(90, 240);
+      // Rather than walking into their guns, send two men around the side.
+      if (kind === "advance" && contact && this.lastSeen && chance(0.6) && this.sendFlankers(w, squad)) return;
       this.issue(w, kind);
     }
 
@@ -356,13 +400,39 @@ export class Soldier {
     if (t && this.markers > 0 && this.throwT <= 0 && w.artilleryReady(this.team)) {
       const d = groundDist(this.x, this.y, t.x, t.y);
       const bunched = w.soldiers.filter((e) => e.team === t.team && e.alive && groundDist(e.x, e.y, t.x, t.y) < 18).length;
-      if (d > 30 && d < 120 && (t.inCover(w) || bunched >= 3) && chance(0.2)) {
+      if (d > 30 && d < 120 && (t.inCover(w) || bunched >= 3) && chance(0.1)) {
         this.markers--;
         this.startThrow(t.x, t.y, true);
       }
     }
 
     if (t && w.darkness > 0.5 && chance(0.06)) w.fireFlare(this);
+  }
+
+  /** Pick two riflemen to work around the enemy's side; returns false if there aren't two. */
+  private sendFlankers(w: World, squad: Soldier[]) {
+    const ls = this.lastSeen;
+    const men = squad.filter((s) => s !== this && s.role === "rifle" && s.fear < 0.7);
+    if (!ls || men.length < 2) return false;
+    men.sort((a, b) => groundDist(a.x, a.y, this.x, this.y) - groundDist(b.x, b.y, this.x, this.y));
+    // Swing wide in depth, toward whichever side has more room.
+    const side = ls.y > (WALK_TOP + H) / 2 ? -1 : 1;
+    const o: Order = {
+      id: w.nextOrderId(),
+      kind: "flank",
+      team: this.team,
+      squad: this.squad,
+      x: clamp(ls.x - dirOf(this.team) * rnd(25, 45), 6, W - 6),
+      y: clamp(ls.y + side * rnd(10, 18), WALK_TOP, H - 2),
+      hops: 0,
+      picks: [men[0].id, men[1].id],
+    };
+    this.order = "hold";
+    this.lastOrderT = w.t;
+    this.orderId = o.id;
+    this.coverFireUntil = w.t + 60;
+    w.shout(this, o, 55);
+    return true;
   }
 
   issue(w: World, kind: OrderKind) {
@@ -404,7 +474,7 @@ export class Soldier {
     this.state = "move";
     this.holdT = 0;
     this.stuckT = 0;
-    this.patience = rnd(12, 30);
+    this.patience = rnd(30, 90);
   }
 
   /** Best cover spot ahead of (or behind, with negative range) this soldier. */
@@ -424,6 +494,8 @@ export class Soldier {
       if (dy > dyMax || sx < 3 || sx > W - 4) continue;
       const cover = Math.min(1.4, w.terrain.coverFacing(sx, sy, dir) / bodyH(sy)) + (w.terrain.crater[i] ? 0.5 : 0);
       let score = cover * 2 + (adv / Math.max(1, Math.abs(maxAdv))) * 0.5 - dy * 0.05 + rnd(0, 0.5);
+      // Somewhere the enemy can't see is worth a lot.
+      if (this.watched(w, sx, sy)) score -= 1.5;
       for (const f of w.soldiers) {
         if (f === this || f.team !== this.team || !f.alive) continue;
         const fx = f.dest ? f.dest.x : f.x;
@@ -439,11 +511,41 @@ export class Soldier {
     return best > -1e9 ? { x: bx, y: by } : null;
   }
 
+  /** Could the enemy, where last seen, see someone crouched at (x, y)? */
+  private watched(w: World, x: number, y: number) {
+    const ls = this.lastSeen;
+    if (!ls || w.t - this.contactT > 60) return false;
+    return w.terrain.trace(ls.x, ls.y, bodyH(ls.y) * 0.9, x, y, bodyH(y) * 0.6, 3, false) === null;
+  }
+
+  /** Best cover spot near a point, for flankers. */
+  private findCoverNear(w: World, px: number, py: number, radius: number): { x: number; y: number } | null {
+    const dir = dirOf(this.team);
+    const spots = w.terrain.spots[this.team];
+    let best = -1e9;
+    let pick: { x: number; y: number } | null = null;
+    for (let k = 0; k < spots.length; k++) {
+      const i = spots[k];
+      const sx = i % W;
+      const sy = (i - sx) / W;
+      const d = groundDist(sx, sy, px, py);
+      if (d > radius) continue;
+      const score = w.terrain.coverFacing(sx, sy, dir) / bodyH(sy) - d * 0.05 - (this.watched(w, sx, sy) ? 1 : 0);
+      if (score > best) {
+        best = score;
+        pick = { x: sx, y: sy };
+      }
+    }
+    return pick ?? { x: px, y: py };
+  }
+
   private fire(dt: number, w: World) {
     this.fireCd -= dt;
     if (this.fireCd > 0 || this.moving || this.throwT > 0 || this.diveT > 0) return;
     if (this.state === "crew" && this.gun && !this.gun.dead) return;
     if (this.state === "pinned" && !chance(0.01)) return;
+    if (this.role === "mg" && this.mgSetup < 1) return;
+    if (this.role === "ammo" && this.partner?.alive) return;
     const t = this.target && this.target.alive ? this.target : null;
 
     // Nobody in sight: keep firing at where they were last seen.
@@ -451,16 +553,22 @@ export class Soldier {
     if (t) aim = t;
     else if (this.lastSeen && w.t - this.contactT < 25) aim = this.lastSeen;
     else return;
-    if (!t && !chance(0.35)) {
-      this.fireCd = rnd(2, 5);
+    const covering = w.t < this.coverFireUntil;
+    if (!t && !chance(covering ? 0.8 : 0.15)) {
+      this.fireCd = rnd(4, 10);
+      return;
+    }
+    // Fear: often not worth putting your head up.
+    if (!covering && chance(this.fear * 0.7)) {
+      this.fireCd = rnd(5, 12);
       return;
     }
 
     // Behind tall cover, pop up first.
     const cover = w.terrain.coverFacing(this.x, this.y, dirOf(this.team));
     if (cover > this.h * 0.5 && this.peekT <= 0) {
-      this.peekT = rnd(0.9, 1.5);
-      this.fireCd = 0.3;
+      this.peekT = rnd(1.8, 3);
+      this.fireCd = rnd(0.8, 1.6);
       return;
     }
 
@@ -469,11 +577,13 @@ export class Soldier {
     else w.fireAt(this, aim.x + rnd(-5, 5), aim.y + rnd(-2, 2));
     this.flashT = 0.07;
     if (this.role === "mg") {
-      if (this.burst <= 0) this.burst = Math.floor(rnd(4, 8));
+      if (this.burst <= 0) this.burst = Math.floor(rnd(3, 7));
       this.burst--;
-      this.fireCd = this.burst > 0 ? 0.09 : rnd(4, 9);
+      const helped = this.partner?.alive;
+      this.fireCd = this.burst > 0 ? 0.09 : rnd(6, 14) * (helped ? 1 : 1.8);
     } else {
-      this.fireCd = rnd(3.5, 8) * (1 + this.supp);
+      // Bolt action: one aimed shot, then a long wait.
+      this.fireCd = rnd(8, 20) * (1 + this.supp + this.fear) * (covering ? 0.5 : 1);
     }
   }
 
@@ -483,6 +593,11 @@ export class Soldier {
     const climb = this.h * 0.8;
     this.lift += (Math.min(ground, climb) * 0.8 - this.lift) * Math.min(1, dt * 10);
     if (!d) return;
+    // The MG has to be packed up before the gunner can go anywhere.
+    if (this.role === "mg" && this.mgSetup > 0) {
+      this.mgSetup = Math.max(0, this.mgSetup - dt / 8);
+      return;
+    }
     const next = this.route[0];
     const strayed = this.route.length > 1 && !!next && Math.abs(next.x - this.x) + Math.abs(next.y - this.y) > 3;
     if (this.routeFor !== d || strayed) {
@@ -505,10 +620,15 @@ export class Soldier {
       return;
     }
 
+    // Sprint short dashes under fire, crawl near the enemy, otherwise walk with care.
     const s = scaleAt(this.y);
-    const run = this.state === "retreat" || this.supp > 0.15 || this.contactT > w.t - 5;
-    let speed = (run ? 10 : 6) * (0.35 + 0.65 * s);
-    if (this.state === "pinned") speed *= 0.3;
+    const near = this.lastSeen && w.t - this.contactT < 30 && groundDist(this.x, this.y, this.lastSeen.x, this.lastSeen.y) < 120;
+    const left = Math.hypot(d.x - this.x, (d.y - this.y) * 1.5);
+    if (this.state === "pinned") this.gait = "crawl";
+    else if (this.state === "retreat" || ((this.supp > 0.25 || this.fear > 0.5) && left < 30)) this.gait = "run";
+    else if (near && (this.supp > 0 || this.fear > 0.3)) this.gait = "crawl";
+    else this.gait = "walk";
+    let speed = { walk: 4.5, run: 8, crawl: 1.6 }[this.gait] * (0.35 + 0.65 * s);
     if (w.terrain.kindAt(this.x, this.y) === "wire") speed *= 0.3;
     if (ground > 1) speed *= 0.45;
     const step = Math.min(speed * dt, dist);
@@ -521,7 +641,7 @@ export class Soldier {
       this.y = ny;
       this.stuckT = Math.max(0, this.stuckT - dt * 0.5);
       // Stride frames follow distance walked, so feet plant instead of skating.
-      this.phase += step / Math.max(1, this.h * 0.22);
+      this.phase += step / Math.max(1, this.h * (this.pose === "run" ? 0.3 : 0.22));
     } else {
       // Off the route somehow: nudge sideways and plan again.
       const side = this.avoid * (step + 0.35);
@@ -548,9 +668,17 @@ export class Soldier {
       return;
     }
     if (this.moving) {
-      if (this.state === "pinned") this.pose = "crawl";
+      if (this.role === "mg" && this.mgSetup > 0) this.pose = "mg";
       else if (this.lift > 1) this.pose = "climb";
-      else this.pose = this.state === "retreat" || this.supp > 0.15 || this.contactT > w.t - 5 ? "run" : "walk";
+      else this.pose = this.gait;
+      return;
+    }
+    if (this.role === "mg" && this.mgSetup > 0) {
+      this.pose = "mg";
+      return;
+    }
+    if (this.role === "ammo" && this.partner?.alive && this.partner.mgSetup > 0) {
+      this.pose = "prone";
       return;
     }
     if (this.target) this.facing = Math.sign(this.target.x - this.x) || this.facing;
@@ -668,11 +796,12 @@ export class Tank {
       this.aimT = 0;
       const friends = w.soldiers.filter((s) => s.team === this.team && s.alive && s.role !== "crew");
       const front = friends.length ? friends.reduce((a, s) => a + s.x, 0) / friends.length : this.x + this.facing * 40;
-      const goal = clamp(front + this.facing * 18, 30, W - 30);
+      // Hang back behind the infantry: tanks are a target too.
+      const goal = clamp(front - this.facing * 12, 30, W - 30);
       const prey = this.idleT > 15 ? w.nearestEnemy(this.team, this.x, this.y) : null;
       const gap = (prey ? clamp(prey.x - this.facing * 60, 30, W - 30) : goal) - this.x;
       if (Math.abs(gap) > 3) {
-        speed = Math.sign(gap) * 3 * (0.3 + 0.7 * k);
+        speed = Math.sign(gap) * 2 * (0.3 + 0.7 * k);
         if (this.hp <= 3 && t instanceof Tank) speed = -this.facing * 2 * k;
       }
     }
@@ -700,7 +829,7 @@ export class Tank {
     this.turretFacing = t ? Math.sign(t.x - this.x) || this.facing : this.facing;
     if (t && this.aimT > 2.5 && this.cd <= 0) {
       w.fireShell(this, t);
-      this.cd = t instanceof Soldier ? rnd(20, 35) : rnd(12, 22);
+      this.cd = t instanceof Soldier ? rnd(30, 60) : rnd(15, 30);
       this.recoil = 4;
       this.flashT = 0.09;
       this.aimT = 0;
@@ -710,7 +839,7 @@ export class Tank {
     if (m && m.alive && this.mgCd <= 0) {
       if (this.mgBurst <= 0) this.mgBurst = Math.floor(rnd(5, 10));
       this.mgBurst--;
-      this.mgCd = this.mgBurst > 0 ? 0.08 : rnd(4, 9);
+      this.mgCd = this.mgBurst > 0 ? 0.08 : rnd(8, 16);
       w.fireBullet(this, m);
     }
   }
@@ -734,7 +863,7 @@ export class Tank {
       if (e.team === this.team || !e.alive) continue;
       const d = groundDist(this.x, this.y, e.x, e.y);
       if (d > range || !w.canSeeFrom(this.x, this.y, z, e.x, e.y, e.h * e.exposure)) continue;
-      if (d < 170 && d < mgD) {
+      if (d < 120 && d < mgD) {
         mg = e;
         mgD = d;
       }
@@ -779,7 +908,7 @@ export class Tank {
       }
     }
     for (const [o, [a, b]] of spans) {
-      const bits = w.terrain.flatten(o, a, b, 1);
+      const bits = w.terrain.flatten(o, a, b, Math.round(this.y) - 3, Math.round(this.y) + 2);
       for (const c of bits.slice(0, 10)) {
         w.particles.add({ kind: "chunk", x: rnd(a, b + 1), y: this.y + rnd(-1, 1), z: rnd(1, 4) * k, vx: dir * rnd(-20, 5), vy: rnd(-3, 3), vz: rnd(8, 25), c, life: 3, stamp: chance(0.5) });
       }
@@ -851,7 +980,7 @@ export class Gun {
     this.cd = rnd(0.9, 1.4);
     if (--m.n <= 0) {
       this.mission = null;
-      this.readyAt = w.t + 80;
+      this.readyAt = w.t + 180;
     }
   }
 

@@ -1,4 +1,5 @@
 import { hex, scaleAt, shade } from "./core";
+import { RUN_CYCLE } from "./cycles/run";
 import type { Frame } from "./frame";
 
 export interface Palette {
@@ -55,7 +56,34 @@ export const PALETTES: [Palette, Palette] = [
   },
 ];
 
-export type Pose = "stand" | "aim" | "walk" | "run" | "crouch" | "prone" | "crawl" | "climb" | "throw" | "sit" | "dead" | "tumble";
+export type Pose = "stand" | "aim" | "walk" | "run" | "crouch" | "prone" | "crawl" | "mg" | "climb" | "throw" | "sit" | "dead" | "tumble";
+
+/** Column of a template the body is centred on: the mean x of helmet and coat pixels. */
+const anchors = new Map<string[], number>();
+function anchorOf(rows: string[]) {
+  let a = anchors.get(rows);
+  if (a === undefined) {
+    let sum = 0;
+    let n = 0;
+    rows.forEach((r) => [...r].forEach((c, x) => "hcd".includes(c) && ((sum += x), n++)));
+    a = Math.round(n ? sum / n : rows[0].length / 2);
+    anchors.set(rows, a);
+  }
+  return a;
+}
+
+/** Draw a baked body-part template (see tools/bake_cycle.py) with feet on row fy. */
+function drawTemplate(f: Frame, rows: string[], fx: number, fy: number, facing: number, p: Palette, z: number) {
+  const colours: Record<string, number> = { h: p.helmet, s: p.skin, c: p.coat, d: p.coatDark, l: p.legs, b: p.boots, g: p.gun };
+  const ax = anchorOf(rows);
+  const top = fy - rows.length + 1;
+  rows.forEach((r, j) => {
+    for (let i = 0; i < r.length; i++) {
+      const c = colours[r[i]];
+      if (c !== undefined) f.plot(fx + (i - ax) * facing, top + j, c, z);
+    }
+  });
+}
 
 const FLASH_HOT = hex("#fff6c8");
 const FLASH = hex("#ffb23a");
@@ -88,7 +116,7 @@ export function drawSoldier(
   const coatDark = dark ? shade(p.coatDark, 0.72) : p.coatDark;
   const legs = dark ? shade(p.legs, 0.72) : p.legs;
 
-  if (pose === "prone" || pose === "crawl" || pose === "dead") {
+  if (pose === "prone" || pose === "crawl" || pose === "mg" || pose === "dead") {
     const len = Math.max(3, Math.round(h * 0.9));
     const thick = h >= 9 ? 2 : 1;
     const back = fx - facing * Math.floor(len / 2);
@@ -103,8 +131,10 @@ export function drawSoldier(
     f.plot(head, fy - thick + 1, p.helmet, z);
     if (thick === 2) f.plot(head, fy, p.skin, z);
     if (pose !== "dead") {
-      const gl = Math.max(2, Math.round(h * 0.3));
+      // An MG is longer, on a bipod.
+      const gl = Math.max(2, Math.round(h * (pose === "mg" ? 0.55 : 0.3)));
       for (let i = 1; i <= gl; i++) f.plot(head + facing * i, fy - thick + 1, p.gun, z);
+      if (pose === "mg" && thick === 2) f.plot(head + facing * (gl - 1), fy, p.gun, z);
       if (flash) {
         f.plot(head + facing * (gl + 1), fy - thick + 1, FLASH_HOT, z + 0.1);
         f.plot(head + facing * (gl + 2), fy - thick + 1, FLASH, z + 0.1);
@@ -112,6 +142,12 @@ export function drawSoldier(
       return [head + facing * (gl + 1), fy - thick + 1];
     }
     return [head, fy];
+  }
+
+  const run = pose === "run" ? RUN_CYCLE[h] : undefined;
+  if (run) {
+    drawTemplate(f, run[Math.floor(phase) & 7], fx, fy, facing, p, z);
+    return [fx + facing * Math.ceil(h * 0.5), fy - Math.round(h * 0.6)];
   }
 
   if (pose === "sit") {

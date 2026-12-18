@@ -512,8 +512,8 @@ export class World {
       const c = chance(0.5) ? mix(g, hex("#ffffff"), rnd(0, 0.3)) : mix(DIRT, g, rnd(0, 0.4));
       this.particles.add({ kind: "chunk", x, y, z: z + 0.5, vx: rnd(-1, 1) * 28 * power, vy: rnd(-1, 1) * 5 * power, vz: rnd(18, 65) * power * 0.6, c, life: 4, stamp: chance(0.35) });
     }
-    for (let i = 0; i < 5 * power; i++)
-      this.particles.add({ kind: "smoke", x: x + rnd(-1, 1) * R * 0.5, y, z: z + rnd(0, R * 0.5), vx: rnd(-4, 4), vz: rnd(2, 8), r: rnd(1, 2.5) * s * power, grow: 1.6 * power, c: pick(SMOKE), a: 0.8, life: rnd(3, 7) });
+    for (let i = 0; i < 3 * power; i++)
+      this.particles.add({ kind: "smoke", x: x + rnd(-1, 1) * R * 0.5, y, z: z + rnd(0, R * 0.5), vx: rnd(-4, 4), vz: rnd(3, 9), r: rnd(1, 2) * s * power, grow: 0.9 * power, c: pick(SMOKE), a: 0.6, life: rnd(2, 4.5) });
 
     if (crater && z < 2) {
       const k = this.terrain.kindAt(x, y);
@@ -565,7 +565,7 @@ export class World {
     }
     const dust = mix(pick(bits.length ? bits : SMOKE), hex("#d8d4cc"), 0.5);
     for (let i = 0; i < o.w / 2; i++)
-      this.particles.add({ kind: "smoke", x: o.x + rnd(0, o.w), y: o.foot, z: rnd(0, o.h * 0.5), vx: rnd(-6, 6), vz: rnd(1, 5), r: rnd(1.5, 3), grow: 2.5, c: dust, a: 0.6, life: rnd(4, 8) });
+      this.particles.add({ kind: "smoke", x: o.x + rnd(0, o.w), y: o.foot, z: rnd(0, o.h * 0.5), vx: rnd(-6, 6), vz: rnd(1, 5), r: rnd(1.5, 2.5), grow: 1.6, c: dust, a: 0.55, life: rnd(3, 6) });
     this.shake = Math.max(this.shake, 1.2);
   }
 
@@ -719,11 +719,11 @@ export class World {
           z: e.z + 2 * s,
           vx: rnd(-1, 1),
           vz: rnd(4, 9) * s,
-          r: rnd(0.8, 1.6) * s,
-          grow: 1.4,
+          r: rnd(0.8, 1.4) * s,
+          grow: e.smoke ? 1.2 : 0.8,
           c: e.smoke ?? pick(SMOKE),
-          a: e.smoke ? 0.75 : 0.6,
-          life: rnd(4, 8),
+          a: e.smoke ? 0.65 : 0.5,
+          life: rnd(3, 6),
         });
     }
     this.emitters = this.emitters.filter((e) => e.t < e.life);

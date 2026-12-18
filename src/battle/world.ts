@@ -4,7 +4,7 @@ import { Crate, Dog, Plane } from "./events";
 import { Frame } from "./frame";
 import { Lights, Particles, Shockwaves, Snowfall, ambientAt, present } from "./fx";
 import { PALETTES, drawTank } from "./sprites";
-import { MapObject, Terrain, WALK_TOP, type Hit, type Kind } from "./terrain";
+import { MapObject, Terrain, type Hit, type Kind } from "./terrain";
 import { Gun, Soldier, Tank, type Order } from "./units";
 
 interface Tracer {
@@ -416,8 +416,9 @@ export class World {
       this.planes.push(new Plane("fighter", team, dir, t.y, t.x - dir * 35, t.x + dir * 25));
     } else if (friends.length) {
       const f = pick(friends);
-      const y = clamp(f.y + rnd(-3, 3), WALK_TOP, H - 2);
-      this.planes.push(new Plane("transport", team, chance(0.5) ? 1 : -1, y, f.x - dir * 12, f.x - dir * 4));
+      // Crates come down in the near field, where a plane that big would drop them.
+      const y = rnd(46, H - 3);
+      this.planes.push(new Plane("transport", team, chance(0.5) ? 1 : -1, y, f.x - dir * 16, f.x - dir * 2));
     }
   }
 

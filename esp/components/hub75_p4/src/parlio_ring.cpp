@@ -1,4 +1,40 @@
-// ESP32-P4 PARLIO TX LL + circular AXI-GDMA Scanout Slot ring implementation.
+// =============================================================================
+// parlio_ring.cpp — ESP32-P4 PARLIO TX LL + circular AXI-GDMA Scanout Slot ring
+// =============================================================================
+//
+// How this file serves the wall display goal:
+//   Instead of holding all 32 Row-Pairs (~272 KB) in internal SRAM, ParlioRing
+//   keeps only two Scanout Slots (~16 KB) in internal SRAM and lets AXI-GDMA
+//   loop over them forever at 32 MHz. That frees ~256 KB of internal SRAM for
+//   double buffering (via PSRAM) and future networking/image-decoding work
+//   while maintaining rock-solid, zero-underrun PARLIO timing.
+//
+// Tricky hardware details:
+//   1. Non-cacheable L2MEM mirrors (`CACHE_LL_L2MEM_NON_CACHE_ADDR`):
+//      ESP32-P4's L2 cache sits between CPU cores and L2MEM, whereas AXI-GDMA
+//      reads L2MEM directly. After allocating each slot, we writeback+invalidate
+//      its cache lines once (`esp_cache_msync`) and give Core 1 the uncached
+//      mirror pointers (`*_nc`). Core 1 writes land straight in L2MEM with zero
+//      per-row cache flushes and zero stale-cache tearing.
+//   2. MSB clock-gating (`BIT_CLK_GATE` = bit 15):
+//      PARLIO TX is configured with 16-bit bus width and MSB clock-gating
+//      (`parlio_ll_tx_enable_clock_gating`). Pixel words set bit 15 so CLK
+//      toggles and shifts data into the HUB75 chain; OE padding words clear
+//      bit 15 so CLK stays quiet while OE holds the latched Bit Plane lit or
+//      blanked.
+//   3. Continuous circular GDMA chain (`GDMA_FINAL_LINK_TO_DEFAULT` vs `HEAD`):
+//      Every Scanout Slot is mounted as a sequence of descriptors: for each of
+//      the 8 Bit Planes, one 512-word pixel descriptor followed by 0..N reusable
+//      256-word `pad_off`/`pad_on` OE Window descriptors. Only the final
+//      descriptor of each slot sets `mark_eof = true` (firing `on_gdma_tx_eof`
+//      to wake Core 1), and only the very last descriptor of the last slot sets
+//      `GDMA_FINAL_LINK_TO_HEAD` to close the loop; every intermediate segment
+//      MUST use `GDMA_FINAL_LINK_TO_DEFAULT` so GDMA chains through the list.
+//   4. Dummy transfer length (`PARLIO_LOOP_DUMMY_BIT_LEN`):
+//      PARLIO TX LL requires a non-zero bit length even when AXI-GDMA loops
+//      indefinitely; `PARLIO_LL_TX_EOF_COND_DATA_LEN` with `0x01` keeps the TX
+//      engine running continuously without halting on GDMA EOF markers.
+// =============================================================================
 #include "parlio_ring.h"
 
 #include <algorithm>

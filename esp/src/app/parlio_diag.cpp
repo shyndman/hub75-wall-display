@@ -1,4 +1,23 @@
-// PARLIO/AXI-GDMA register dump and PCNT CLK/LAT/OE pulse probe (no output routing changes).
+// =============================================================================
+// parlio_diag.cpp — Passive PARLIO/AXI-GDMA register and PCNT pulse diagnostics
+// =============================================================================
+//
+// How this file serves the wall display goal:
+//   Gives us continuous ground-truth observability into the 32 MHz PARLIO TX
+//   output and circular AXI-GDMA ring during bringup and long-running soak
+//   tests. If output ever stalls or Core 1 suffers a Scanout Slot Underrun,
+//   `ParlioDiag` logs the exact hardware register state and real pin edge
+//   counts and preserves the first-fault snapshot until output recovers.
+//
+// Tricky hardware details:
+//   - Non-invasive PCNT attachment: `pcnt_new_channel()` connects the GPIO
+//     input path to the Pulse Counter matrix without touching the output signal
+//     routed from PARLIO TX, so probing has zero effect on the HUB75 bus.
+//   - 500 us sample window: ESP32-P4 PCNT uses a signed 16-bit counter (max
+//     32,767). Even if CLK ran ungated at 32 MHz, 500 us produces at most
+//     16,000 rising edges — safely below overflow while still capturing
+//     multiple LAT and OE transitions (~1.5 Row-Pairs per window).
+// =============================================================================
 #include "app/parlio_diag.h"
 
 #include <cinttypes>

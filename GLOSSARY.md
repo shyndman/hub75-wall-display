@@ -19,3 +19,11 @@ _Avoid_: Plane, BCM slice, color bit
 **Scanout Slot**:
 A single **Row-Pair**'s packed hardware bitstream across all eight **Bit Planes**, stored in DMA-capable internal SRAM inside the ping-pong ring.
 _Avoid_: DMA buffer, row buffer, ring entry
+
+**OE Window**:
+The leading-blank, active OE-low, and trailing-blank padding durations for one **Bit Plane** that control brightness and Binary Code Modulation weight.
+_Avoid_: Duty cycle, padding window, hold window
+
+**Underrun**:
+A scanout miss where AXI-GDMA laps Core 1 and re-emits or reads a **Scanout Slot** before Core 1 finishes packing the next **Row-Pair** into it.
+_Avoid_: Stall, drop, slip

@@ -122,7 +122,7 @@ void Driver::scanout_task_entry(void *arg) {
 }
 
 // Wakes on every Scanout Slot EOF from AXI-GDMA, packs the next Row-Pair into the completed slot,
-// detects underruns before and after packing, swaps Framebuffers at Row-Pair 0, and applies
+// detects Underruns before and after packing, swaps Framebuffers at Row-Pair 0, and applies
 // brightness changes only after Row-Pair 31 finishes transmitting.
 void Driver::scanout_loop() {
   uint32_t packed_seq = 0;
@@ -136,26 +136,15 @@ void Driver::scanout_loop() {
     }
 
     uint32_t completed = ring_->completed_slots();
-    const uint32_t pending = completed - packed_seq;
-    if (pending == 0) {
+    if (completed == packed_seq) {
       continue;
     }
-
-    if (pending >= SCANOUT_SLOT_COUNT) {
-      underrun_count_.fetch_add(pending - SCANOUT_SLOT_COUNT + 1, std::memory_order_relaxed);
-      packed_seq = completed - 1;
-    }
+    record_underrun_if_lapped(completed, packed_seq);
 
     while (packed_seq != completed) {
       if (brightness_remount_armed) {
-        // Row-Pair 31 just finished transmitting; safe to stop, remount OE windows, and restart at Row-Pair 0.
         brightness_remount_armed = false;
-        const uint8_t desired = target_brightness_.load(std::memory_order_acquire);
-        applied_brightness_ = desired;
-        ring_->stop();
-        prefill_ring();
-        ring_->remount_brightness(desired);
-        ring_->start();
+        apply_brightness_remount();
         packed_seq = 0;
         next_row_pair = static_cast<uint8_t>(SCANOUT_SLOT_COUNT % ROW_PAIRS);
         break;
@@ -165,25 +154,18 @@ void Driver::scanout_loop() {
         if (swap_pending_.load(std::memory_order_acquire)) {
           std::swap(front_idx_, back_idx_);
           swap_pending_.store(false, std::memory_order_release);
-          TaskHandle_t presenter = presenter_task_.exchange(nullptr, std::memory_order_acq_rel);
-          if (presenter != nullptr) {
+          if (TaskHandle_t presenter = presenter_task_.exchange(nullptr, std::memory_order_acq_rel)) {
             xTaskNotifyGive(presenter);
           }
         }
-        if (target_brightness_.load(std::memory_order_acquire) != applied_brightness_) {
-          // Row-Pair 31 is currently transmitting in the other slot; arm remount for its EOF.
-          brightness_remount_armed = true;
-        }
+        brightness_remount_armed = (target_brightness_.load(std::memory_order_acquire) != applied_brightness_);
       }
 
       const size_t slot_idx = packed_seq % SCANOUT_SLOT_COUNT;
       pack_row_pair(framebuffers_[front_idx_], next_row_pair, ring_->slot_write_view(slot_idx));
 
-      // Catch deadlines crossed while pack_row_pair was writing into slot_idx.
       const uint32_t completed_after = ring_->completed_slots();
-      if (completed_after - packed_seq >= SCANOUT_SLOT_COUNT) {
-        underrun_count_.fetch_add((completed_after - packed_seq) - SCANOUT_SLOT_COUNT + 1, std::memory_order_relaxed);
-        packed_seq = completed_after - 1;
+      if (record_underrun_if_lapped(completed_after, packed_seq)) {
         completed = completed_after;
       } else {
         ++packed_seq;
@@ -191,6 +173,25 @@ void Driver::scanout_loop() {
       next_row_pair = static_cast<uint8_t>((next_row_pair + 1) % ROW_PAIRS);
     }
   }
+}
+
+bool Driver::record_underrun_if_lapped(uint32_t completed, uint32_t &packed_seq) {
+  const uint32_t pending = completed - packed_seq;
+  if (pending < SCANOUT_SLOT_COUNT) {
+    return false;
+  }
+  underrun_count_.fetch_add(pending - SCANOUT_SLOT_COUNT + 1, std::memory_order_relaxed);
+  packed_seq = completed - 1;
+  return true;
+}
+
+void Driver::apply_brightness_remount() {
+  const uint8_t desired = target_brightness_.load(std::memory_order_acquire);
+  applied_brightness_ = desired;
+  ring_->stop();
+  prefill_ring();
+  ring_->remount_brightness(desired);
+  ring_->start();
 }
 
 }  // namespace hub75_p4

@@ -302,7 +302,7 @@ static void esphome__automation_id_3__fn() {
   matrix_app::on_render_tick(*::matrix_display);
 }
 static void esphome__automation_id_4__fn() {
-  matrix_app::log_diagnostics();
+  matrix_app::sample_and_log_diagnostics();
 }
 // ========== AUTO GENERATED INCLUDE BLOCK END ==========="
 

@@ -1,3 +1,4 @@
+// Application callbacks invoked by ESPHome's generated src/main.cpp wiring.
 #pragma once
 
 namespace esphome::display {
@@ -14,6 +15,6 @@ void on_boot(esphome::hub75::HUB75Display &display);
 void render(esphome::display::Display &it);
 void on_render_tick(esphome::hub75::HUB75Display &display);
 void on_brightness_change(esphome::hub75::HUB75Display &display, float percent);
-void log_diagnostics();
+void sample_and_log_diagnostics();
 
 }  // namespace matrix_app

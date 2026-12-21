@@ -40,7 +40,7 @@ void DisplayApp::on_boot() {
 
   draw_test_bars(driver_.back_buffer());
   driver_.present();
-  ESP_LOGI(TAG, "4x1 512x64 (180 deg) @ 32MHz ready");
+  ESP_LOGI(TAG, "4x1 512x64 @ 32MHz ready (pack=%" PRIu32 " us/Row-Pair)", driver_.row_pack_us());
 }
 
 void DisplayApp::on_render_tick() {
@@ -52,8 +52,9 @@ void DisplayApp::on_render_tick() {
   driver_.present();
   const uint32_t elapsed_ms = esphome::millis() - t0;
 
-  ESP_LOGI(TAG, "frame present took %" PRIu32 "ms (rdy=%" PRIu32 " underruns=%" PRIu32 ")", elapsed_ms,
-           static_cast<uint32_t>(PARL_IO.st.tx_ready), driver_.underrun_count());
+  ESP_LOGI(TAG, "frame present took %" PRIu32 "ms (rdy=%" PRIu32 " pack=%" PRIu32 "us flush=%" PRIu32 "us underruns=%" PRIu32 ")",
+           elapsed_ms, static_cast<uint32_t>(PARL_IO.st.tx_ready), driver_.row_pack_us(), driver_.row_flush_us(),
+           driver_.underrun_count());
 }
 
 void DisplayApp::on_brightness_change(float percent) {
@@ -78,12 +79,13 @@ void draw_test_bars(uint32_t *fb) {
       hub75_p4::pack_rgb(0, 0, 255),
       hub75_p4::pack_rgb(255, 255, 255),
   };
+  constexpr uint32_t TOP_MARKER = hub75_p4::pack_rgb(255, 255, 0);
   constexpr size_t BAR_WIDTH = hub75_p4::WIDTH / std::size(BAR_COLORS);
 
   for (size_t y = 0; y < hub75_p4::HEIGHT; ++y) {
     uint32_t *row = fb + y * hub75_p4::WIDTH;
     for (size_t x = 0; x < hub75_p4::WIDTH; ++x) {
-      row[x] = BAR_COLORS[x / BAR_WIDTH];
+      row[x] = (y < 4) ? TOP_MARKER : BAR_COLORS[x / BAR_WIDTH];
     }
   }
 }

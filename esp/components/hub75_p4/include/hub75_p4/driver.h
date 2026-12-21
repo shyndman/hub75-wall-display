@@ -92,12 +92,22 @@ class Driver {
   /// contention or PSRAM stall pressure.
   uint32_t underrun_count() const;
 
+  /// Returns the average time (in microseconds) to pack one Row-Pair during prefill_ring().
+  uint32_t row_pack_us() const;
+
+  /// Returns the average time (in microseconds) to flush one Scanout Slot during prefill_ring().
+  uint32_t row_flush_us() const;
+
  private:
   static void scanout_task_entry(void *arg);
   void scanout_loop();
   void prefill_ring();
   bool record_underrun_if_lapped(uint32_t completed, uint32_t &packed_seq);
   void apply_brightness_remount();
+
+  Config init_config_{};
+  TaskHandle_t init_caller_{nullptr};
+  std::atomic<bool> init_ok_{false};
 
   ParlioRing *ring_{nullptr};
   uint32_t *framebuffers_[2]{nullptr, nullptr};
@@ -111,6 +121,8 @@ class Driver {
   std::atomic<bool> swap_pending_{false};
   std::atomic<uint8_t> target_brightness_{DEFAULT_BRIGHTNESS};
   std::atomic<uint32_t> underrun_count_{0};
+  uint32_t row_pack_us_{0};
+  uint32_t row_flush_us_{0};
   uint8_t applied_brightness_{DEFAULT_BRIGHTNESS};
 };
 

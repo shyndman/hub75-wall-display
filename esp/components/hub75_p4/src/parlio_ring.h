@@ -39,18 +39,14 @@ namespace hub75_p4 {
 
 /// Internal-SRAM backing storage for one Scanout Slot (one Row-Pair across 8 Bit Planes).
 ///
-/// Each buffer has two addresses pointing to the same physical L2MEM bytes:
-///   - `*_dma`: normal cached address used for `heap_caps_free()` and GDMA descriptor mounting.
-///   - `*_nc`:  non-cacheable L2MEM mirror used by Core 1 when packing pixels so writes
-///              bypass the L2 cache and are immediately visible to AXI-GDMA without
-///              needing a per-row cache writeback.
+/// Pixels (8x512 = 8,192 B), `pad_on` (512 B), and `pad_off` (512 B) live in one contiguous
+/// 64-byte-aligned 9,216-byte L2MEM buffer so Core 1 flushes the whole slot with a single
+/// `esp_cache_msync()` call before AXI-GDMA reads it.
 struct ScanoutSlot {
-  uint16_t *pixels_dma{nullptr};   ///< Cached/DMA address of 8x512 pixel words (8,192 B).
-  uint16_t *pixels_nc{nullptr};    ///< Non-cacheable CPU write mirror of `pixels_dma`.
-  uint16_t *pad_on_dma{nullptr};   ///< Cached/DMA address of 256 OE-low hold words (512 B).
-  uint16_t *pad_on_nc{nullptr};    ///< Non-cacheable CPU write mirror of `pad_on_dma`.
-  uint16_t *pad_off_dma{nullptr};  ///< Cached/DMA address of 256 OE-high hold words (512 B).
-  uint16_t *pad_off_nc{nullptr};   ///< Non-cacheable CPU write mirror of `pad_off_dma`.
+  uint16_t *storage_dma{nullptr};  ///< Contiguous 9,216 B buffer (`pixels` | `pad_on` | `pad_off`).
+  uint16_t *pixels_dma{nullptr};   ///< 8x512 pixel words (offset 0).
+  uint16_t *pad_on_dma{nullptr};   ///< 256 OE-low hold words (offset 8,192 B).
+  uint16_t *pad_off_dma{nullptr};  ///< 256 OE-high hold words (offset 8,704 B).
 };
 
 /// Owns the ESP32-P4 PARLIO TX peripheral, 14 HUB75 GPIO routes, AXI-GDMA TX channel,
@@ -91,10 +87,14 @@ class ParlioRing {
   /// before calling start().
   bool remount_brightness(uint8_t brightness);
 
-  /// Returns the non-cacheable CPU write view for Scanout Slot `index` (`0 .. SCANOUT_SLOT_COUNT - 1`).
+  /// Returns the cached CPU write view for Scanout Slot `index` (`0 .. SCANOUT_SLOT_COUNT - 1`).
+  /// Caller must call `flush_slot(index)` after packing so AXI-GDMA observes the writes.
   SlotWriteView slot_write_view(size_t index) const {
-    return {slots_[index].pixels_nc, slots_[index].pad_on_nc, slots_[index].pad_off_nc};
+    return {slots_[index].pixels_dma, slots_[index].pad_on_dma, slots_[index].pad_off_dma};
   }
+
+  /// Writes back all cached L2MEM lines of Scanout Slot `index` so AXI-GDMA reads fresh data.
+  void flush_slot(size_t index) const;
 
   /// Monotonic count of Scanout Slots finished by AXI-GDMA since start() or the last
   /// remount_brightness(). Incremented from the IRAM GDMA EOF ISR with release semantics.

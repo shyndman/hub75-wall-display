@@ -15,8 +15,11 @@ idf_component_register(
         esp_hw_support
         esp_mm
         esp_psram
+        esp_timer
         freertos
 )
+
+target_compile_options(${COMPONENT_LIB} PRIVATE -O3)
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
 target_compile_options(${COMPONENT_LIB} PRIVATE

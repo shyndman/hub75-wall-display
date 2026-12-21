@@ -44,11 +44,11 @@
 #include <esp_clk_tree.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <esp_private/esp_clk_tree_common.h>
 #include <esp_private/gpio.h>
 #include <esp_private/periph_ctrl.h>
 #include <esp_rom_gpio.h>
-#include <hal/cache_ll.h>
 #include <hal/gdma_channel.h>
 #include <hal/gdma_ll.h>
 #include <hal/hal_utils.h>
@@ -156,7 +156,13 @@ void ParlioRing::start() {
   parlio_ll_tx_set_trans_bit_len(&PARL_IO, PARLIO_LOOP_DUMMY_BIT_LEN);
 
   gdma_start(dma_chan_, gdma_link_get_head_addr(dma_link_));
+  constexpr int64_t TX_READY_TIMEOUT_US = 10'000;
+  const int64_t deadline_us = esp_timer_get_time() + TX_READY_TIMEOUT_US;
   while (!parlio_ll_tx_is_ready(&PARL_IO)) {
+    if (esp_timer_get_time() >= deadline_us) {
+      ESP_LOGE(TAG, "Timed out waiting for PARLIO TX ready after gdma_start()");
+      return;
+    }
   }
   parlio_ll_tx_start(&PARL_IO, true);
   PERIPH_RCC_ATOMIC() { parlio_ll_tx_enable_clock(&PARL_IO, true); }
@@ -205,40 +211,38 @@ void ParlioRing::shutdown() {
     dma_link_ = nullptr;
   }
   for (auto &slot : slots_) {
-    heap_caps_free(slot.pixels_dma);
-    heap_caps_free(slot.pad_on_dma);
-    heap_caps_free(slot.pad_off_dma);
+    heap_caps_free(slot.storage_dma);
     slot = {};
   }
 }
 
+void ParlioRing::flush_slot(size_t index) const {
+  constexpr size_t SLOT_BYTES = (BIT_DEPTH * WIDTH + 2 * PAD_CHUNK_WORDS) * sizeof(uint16_t);
+  esp_cache_msync(slots_[index].storage_dma, SLOT_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+}
+
 bool ParlioRing::allocate_slots() {
   constexpr uint32_t SRAM_CAPS = MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL;
-  constexpr size_t PIXEL_BYTES = BIT_DEPTH * WIDTH * sizeof(uint16_t);
-  constexpr size_t PAD_BYTES = PAD_CHUNK_WORDS * sizeof(uint16_t);
+  constexpr size_t PIXEL_WORDS = BIT_DEPTH * WIDTH;
+  constexpr size_t SLOT_WORDS = PIXEL_WORDS + 2 * PAD_CHUNK_WORDS;
+  constexpr size_t SLOT_BYTES = SLOT_WORDS * sizeof(uint16_t);
+  static_assert((SLOT_BYTES % CACHE_LINE_ALIGN) == 0, "SLOT_BYTES must be 64-byte cache-line aligned");
 
   for (size_t s = 0; s < SCANOUT_SLOT_COUNT; ++s) {
     auto &slot = slots_[s];
-    slot.pixels_dma = static_cast<uint16_t *>(heap_caps_aligned_calloc(CACHE_LINE_ALIGN, 1, PIXEL_BYTES, SRAM_CAPS));
-    slot.pad_on_dma = static_cast<uint16_t *>(heap_caps_aligned_calloc(CACHE_LINE_ALIGN, 1, PAD_BYTES, SRAM_CAPS));
-    slot.pad_off_dma = static_cast<uint16_t *>(heap_caps_aligned_calloc(CACHE_LINE_ALIGN, 1, PAD_BYTES, SRAM_CAPS));
-    if (!slot.pixels_dma || !slot.pad_on_dma || !slot.pad_off_dma) {
+    slot.storage_dma = static_cast<uint16_t *>(heap_caps_aligned_calloc(CACHE_LINE_ALIGN, 1, SLOT_BYTES, SRAM_CAPS));
+    if (!slot.storage_dma) {
       ESP_LOGE(TAG, "Internal SRAM alloc failed for Scanout Slot %zu (free=%zu B)", s,
                heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
       return false;
     }
-
-    // Write back and invalidate L2MEM lines once; Core 1 writes via non-cacheable mirrors afterward.
-    esp_cache_msync(slot.pixels_dma, PIXEL_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
-    esp_cache_msync(slot.pad_on_dma, PAD_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
-    esp_cache_msync(slot.pad_off_dma, PAD_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
-
-    slot.pixels_nc = reinterpret_cast<uint16_t *>(CACHE_LL_L2MEM_NON_CACHE_ADDR(slot.pixels_dma));
-    slot.pad_on_nc = reinterpret_cast<uint16_t *>(CACHE_LL_L2MEM_NON_CACHE_ADDR(slot.pad_on_dma));
-    slot.pad_off_nc = reinterpret_cast<uint16_t *>(CACHE_LL_L2MEM_NON_CACHE_ADDR(slot.pad_off_dma));
+    slot.pixels_dma = slot.storage_dma;
+    slot.pad_on_dma = slot.storage_dma + PIXEL_WORDS;
+    slot.pad_off_dma = slot.pad_on_dma + PAD_CHUNK_WORDS;
+    flush_slot(s);
   }
 
-  const size_t total_kb = (SCANOUT_SLOT_COUNT * (PIXEL_BYTES + 2 * PAD_BYTES)) / 1024;
+  const size_t total_kb = (SCANOUT_SLOT_COUNT * SLOT_BYTES) / 1024;
   ESP_LOGI(TAG, "Allocated %zu internal-SRAM Scanout Slots (%zu KB total)", SCANOUT_SLOT_COUNT, total_kb);
   return true;
 }
@@ -303,6 +307,12 @@ bool ParlioRing::configure_gdma_ring() {
   }
 
   gdma_connect(dma_chan_, GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_PARLIO, 0));
+
+  gdma_strategy_config_t strat{};
+  strat.owner_check = false;
+  strat.auto_update_desc = false;
+  strat.eof_till_data_popped = true;
+  gdma_apply_strategy(dma_chan_, &strat);
 
   gdma_transfer_config_t xfer{};
   xfer.max_data_burst_size = DMA_BURST_BYTES;

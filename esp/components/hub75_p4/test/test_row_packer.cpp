@@ -60,13 +60,13 @@ void test_pack_row_pair_180_rotation_and_bits() {
   const SlotWriteView dst{pixels.data(), pad_on.data(), pad_off.data()};
 
   // Place distinct colors at logical (0, 0) [top-left] and (511, 63) [bottom-right].
-  // Under 180° rotation:
-  //   (511, 63) -> row_pair=0, upper half (R1/G1/B1), col=0
-  //   (0, 0)    -> row_pair=31, lower half (R2/G2/B2), col=511
-  fb[63 * WIDTH + 511] = pack_rgb(255, 0, 0);  // Red
-  fb[0 * WIDTH + 0] = pack_rgb(0, 0, 255);     // Blue
+  // Direct 1:1 mapping (panels right-side up, right-to-left chain):
+  //   (0, 0)    -> row_pair=0,  upper half (R1/G1/B1), col=0
+  //   (511, 63) -> row_pair=31, lower half (R2/G2/B2), col=511
+  fb[0 * WIDTH + 0] = pack_rgb(255, 0, 0);     // Red
+  fb[63 * WIDTH + 511] = pack_rgb(0, 0, 255);  // Blue
 
-  // Row-Pair 0: (511, 63) should appear on R1 at col=0 across all 8 Bit Planes.
+  // Row-Pair 0: (0, 0) should appear on R1 at col=0 across all 8 Bit Planes.
   pack_row_pair(fb.data(), 0, dst);
   for (size_t i = 0; i < PAD_CHUNK_WORDS; ++i) {
     assert(pad_on[i] == 0);
@@ -79,7 +79,7 @@ void test_pack_row_pair_180_rotation_and_bits() {
     assert(bit_plane_words[WIDTH - 1] == static_cast<uint16_t>(BIT_CLK_GATE | BIT_OE | BIT_LAT));
   }
 
-  // Row-Pair 31: (0, 0) should appear on B2 at col=511 (which also carries LAT=1 and addr=31).
+  // Row-Pair 31: (511, 63) should appear on B2 at col=511 (which also carries LAT=1 and addr=31).
   pack_row_pair(fb.data(), 31, dst);
   const uint16_t addr31 = static_cast<uint16_t>(31U << ADDR_SHIFT);
   for (size_t i = 0; i < PAD_CHUNK_WORDS; ++i) {

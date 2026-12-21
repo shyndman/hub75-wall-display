@@ -29,6 +29,15 @@
 #include <algorithm>
 #include <array>
 
+#ifdef ESP_PLATFORM
+#include <esp_attr.h>
+#define HUB75_DRAM_ATTR DRAM_ATTR
+#define HUB75_IRAM_ATTR IRAM_ATTR
+#else
+#define HUB75_DRAM_ATTR
+#define HUB75_IRAM_ATTR
+#endif
+
 namespace hub75_p4 {
 
 namespace {
@@ -55,6 +64,33 @@ constexpr std::array<uint8_t, 256> build_cie1931_lut() {
 }
 
 constexpr std::array<uint8_t, 256> CIE1931_LUT = build_cie1931_lut();
+
+// Spreads 4 bits of a CIE-1931 byte across the 4 bytes of a native 32-bit word
+// (bit (plane_offset + i) -> byte i, bit 0). Two 1 KB DRAM-resident tables (`lo` = planes 0..3,
+// `hi` = planes 4..7) let RV32 compute all 8 Bit Planes for a pixel pair using only 32-bit ops.
+constexpr std::array<uint32_t, 256> build_cie1931_spread_lut(size_t plane_offset) {
+  std::array<uint32_t, 256> lut{};
+  for (size_t i = 0; i < 256; ++i) {
+    const uint8_t v = CIE1931_LUT[i];
+    uint32_t packed = 0;
+    for (size_t p = 0; p < 4; ++p) {
+      if ((v >> (plane_offset + p)) & 1U) {
+        packed |= uint32_t{1} << (p * 8);
+      }
+    }
+    lut[i] = packed;
+  }
+  return lut;
+}
+
+HUB75_DRAM_ATTR constexpr std::array<uint32_t, 256> CIE1931_SPREAD_LO = build_cie1931_spread_lut(0);
+HUB75_DRAM_ATTR constexpr std::array<uint32_t, 256> CIE1931_SPREAD_HI = build_cie1931_spread_lut(4);
+
+inline uint32_t pack_half_planes(const std::array<uint32_t, 256> &lut, uint32_t upper, uint32_t lower) {
+  return (lut[upper & 0xFFU] << R1_BIT_POS) | (lut[(upper >> 8) & 0xFFU] << G1_BIT_POS) |
+         (lut[(upper >> 16) & 0xFFU] << B1_BIT_POS) | (lut[lower & 0xFFU] << R2_BIT_POS) |
+         (lut[(lower >> 8) & 0xFFU] << G2_BIT_POS) | (lut[(lower >> 16) & 0xFFU] << B2_BIT_POS);
+}
 
 }  // namespace
 
@@ -98,7 +134,7 @@ OeWindow compute_oe_window(uint8_t bit_plane, uint8_t brightness) {
   return {start_display, end_display - start_display, padding_words - end_display};
 }
 
-void pack_row_pair(const uint32_t *framebuffer, uint8_t row_pair, const SlotWriteView &dst) {
+void HUB75_IRAM_ATTR pack_row_pair(const uint32_t *framebuffer, uint8_t row_pair, const SlotWriteView &dst) {
   static_assert((PAD_CHUNK_WORDS & 1U) == 0, "PAD_CHUNK_WORDS must be even for 32-bit fills");
   const uint16_t row_addr = static_cast<uint16_t>(row_pair & ADDR_MASK) << ADDR_SHIFT;
   const uint16_t pixel_base = BIT_CLK_GATE | BIT_OE | row_addr;
@@ -114,33 +150,47 @@ void pack_row_pair(const uint32_t *framebuffer, uint8_t row_pair, const SlotWrit
     pad_off32[i] = pad_off_pair;
   }
 
-  // 4x1 panels are rotated 180° (right-to-left chain):
-  //   physical upper half (R1/G1/B1, dma_y = row_pair)      -> logical y = 63 - row_pair
-  //   physical lower half (R2/G2/B2, dma_y = row_pair + 32) -> logical y = 31 - row_pair
-  //   physical column col (0..511)                          -> logical x = 511 - col
-  const uint32_t *upper_scanline = framebuffer + static_cast<size_t>((HEIGHT - 1) - row_pair) * WIDTH;
-  const uint32_t *lower_scanline = framebuffer + static_cast<size_t>((ROW_PAIRS - 1) - row_pair) * WIDTH;
+  // Right-to-left 4x1 chain (HUB75 input on right edge, output on left edge, panels right-side up):
+  //   HUB75 shift registers push col=0 to the far (left-most) panel and keep col=511 on the near
+  //   (right-most) panel, so logical (x, y) maps 1:1 with zero rotation:
+  //   physical upper half (R1/G1/B1, dma_y = row_pair)      -> logical y = row_pair
+  //   physical lower half (R2/G2/B2, dma_y = row_pair + 32) -> logical y = row_pair + 32
+  const uint32_t *upper_scanline = framebuffer + static_cast<size_t>(row_pair) * WIDTH;
+  const uint32_t *lower_scanline = framebuffer + static_cast<size_t>(row_pair + ROW_PAIRS) * WIDTH;
+  const uint32_t pair_base = static_cast<uint32_t>(pixel_base) | (static_cast<uint32_t>(pixel_base) << 16);
 
-  for (size_t col = 0; col < WIDTH; ++col) {
-    const size_t x = (WIDTH - 1) - col;
-    const uint32_t upper = upper_scanline[x];
-    const uint32_t lower = lower_scanline[x];
+  static_assert((WIDTH & 1U) == 0, "WIDTH must be even for 32-bit pixel-pair writes");
+  auto *p0_out = reinterpret_cast<uint32_t *>(dst.pixels + 0 * WIDTH);
+  auto *p1_out = reinterpret_cast<uint32_t *>(dst.pixels + 1 * WIDTH);
+  auto *p2_out = reinterpret_cast<uint32_t *>(dst.pixels + 2 * WIDTH);
+  auto *p3_out = reinterpret_cast<uint32_t *>(dst.pixels + 3 * WIDTH);
+  auto *p4_out = reinterpret_cast<uint32_t *>(dst.pixels + 4 * WIDTH);
+  auto *p5_out = reinterpret_cast<uint32_t *>(dst.pixels + 5 * WIDTH);
+  auto *p6_out = reinterpret_cast<uint32_t *>(dst.pixels + 6 * WIDTH);
+  auto *p7_out = reinterpret_cast<uint32_t *>(dst.pixels + 7 * WIDTH);
 
-    const uint8_t r1 = CIE1931_LUT[upper & 0xFFU];
-    const uint8_t g1 = CIE1931_LUT[(upper >> 8) & 0xFFU];
-    const uint8_t b1 = CIE1931_LUT[(upper >> 16) & 0xFFU];
-    const uint8_t r2 = CIE1931_LUT[lower & 0xFFU];
-    const uint8_t g2 = CIE1931_LUT[(lower >> 8) & 0xFFU];
-    const uint8_t b2 = CIE1931_LUT[(lower >> 16) & 0xFFU];
+  for (size_t col = 0; col < WIDTH; col += 2) {
+    const uint32_t u0 = upper_scanline[col];
+    const uint32_t l0 = lower_scanline[col];
+    const uint32_t u1 = upper_scanline[col + 1];
+    const uint32_t l1 = lower_scanline[col + 1];
+    const uint32_t lo0 = pack_half_planes(CIE1931_SPREAD_LO, u0, l0);
+    const uint32_t lo1 = pack_half_planes(CIE1931_SPREAD_LO, u1, l1);
+    const uint32_t hi0 = pack_half_planes(CIE1931_SPREAD_HI, u0, l0);
+    const uint32_t hi1 = pack_half_planes(CIE1931_SPREAD_HI, u1, l1);
+    const size_t pair_idx = col >> 1;
 
-    const uint16_t base = (col == WIDTH - 1) ? static_cast<uint16_t>(pixel_base | BIT_LAT) : pixel_base;
-
-    for (uint8_t bit_plane = 0; bit_plane < BIT_DEPTH; ++bit_plane) {
-      dst.pixels[static_cast<size_t>(bit_plane) * WIDTH + col] = static_cast<uint16_t>(
-          base | (((r1 >> bit_plane) & 1U) << R1_BIT_POS) | (((r2 >> bit_plane) & 1U) << R2_BIT_POS) |
-          (((g1 >> bit_plane) & 1U) << G1_BIT_POS) | (((g2 >> bit_plane) & 1U) << G2_BIT_POS) |
-          (((b1 >> bit_plane) & 1U) << B1_BIT_POS) | (((b2 >> bit_plane) & 1U) << B2_BIT_POS));
-    }
+    p0_out[pair_idx] = pair_base | (lo0 & 0xFFU) | ((lo1 & 0xFFU) << 16);
+    p1_out[pair_idx] = pair_base | ((lo0 >> 8) & 0xFFU) | (((lo1 >> 8) & 0xFFU) << 16);
+    p2_out[pair_idx] = pair_base | ((lo0 >> 16) & 0xFFU) | (((lo1 >> 16) & 0xFFU) << 16);
+    p3_out[pair_idx] = pair_base | (lo0 >> 24) | ((lo1 >> 24) << 16);
+    p4_out[pair_idx] = pair_base | (hi0 & 0xFFU) | ((hi1 & 0xFFU) << 16);
+    p5_out[pair_idx] = pair_base | ((hi0 >> 8) & 0xFFU) | (((hi1 >> 8) & 0xFFU) << 16);
+    p6_out[pair_idx] = pair_base | ((hi0 >> 16) & 0xFFU) | (((hi1 >> 16) & 0xFFU) << 16);
+    p7_out[pair_idx] = pair_base | (hi0 >> 24) | ((hi1 >> 24) << 16);
+  }
+  for (size_t p = 0; p < BIT_DEPTH; ++p) {
+    dst.pixels[p * WIDTH + (WIDTH - 1)] |= BIT_LAT;
   }
 }
 

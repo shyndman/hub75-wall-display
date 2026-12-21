@@ -107,7 +107,6 @@ idf_build_set_property(COMPILE_OPTIONS "-Wno-unused-function" APPEND)
 idf_build_set_property(COMPILE_OPTIONS "-Wno-unused-variable" APPEND)
 
 idf_build_set_property(ESPHOME_PROJECT_MANAGED_COMPONENTS esphome__esp-audio-libs APPEND)
-idf_build_set_property(ESPHOME_PROJECT_MANAGED_COMPONENTS esphome__esp-hub75 APPEND)
 idf_build_set_property(ESPHOME_PROJECT_MANAGED_COMPONENTS espressif__eppp_link APPEND)
 idf_build_set_property(ESPHOME_PROJECT_MANAGED_COMPONENTS espressif__esp_hosted APPEND)
 idf_build_set_property(ESPHOME_PROJECT_MANAGED_COMPONENTS espressif__esp_wifi_remote APPEND)

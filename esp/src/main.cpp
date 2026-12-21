@@ -1,7 +1,8 @@
 // Auto generated code by esphome
 // ========== AUTO GENERATED INCLUDE BLOCK BEGIN ===========
 #include "esphome.h"
-#include "app/matrix_app.h"
+#include "app/display_app.h"
+#include "app/parlio_diag.h"
 using namespace esphome;
 alignas(logger::Logger) static unsigned char logger__logger_logger_id__pstorage[sizeof(logger::Logger)];
 static logger::Logger *const logger_logger_id = reinterpret_cast<logger::Logger *>(logger__logger_logger_id__pstorage);
@@ -115,36 +116,6 @@ alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32inte
 static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id__pstorage);
 alignas(template_::TemplateNumber) static unsigned char template__matrix_brightness__pstorage[sizeof(template_::TemplateNumber)];
 static template_::TemplateNumber *const matrix_brightness = reinterpret_cast<template_::TemplateNumber *>(template__matrix_brightness__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_2__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_2 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_2__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_3__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_3 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_3__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_4__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_4 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_4__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_5__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_5 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_5__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_6__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_6 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_6__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_7__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_7 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_7__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_8__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_8 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_8__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_9__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_9 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_9__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_10__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_10 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_10__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_11__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_11 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_11__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_13__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_13 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_13__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_14__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_14 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_14__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_15__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_15 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_15__pstorage);
-alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32internalgpiopin_id_12__pstorage[sizeof(esp32::ESP32InternalGPIOPin)];
-static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id_12 = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id_12__pstorage);
-alignas(::esphome::hub75::HUB75Display) static unsigned char __matrix_display__pstorage[sizeof(::esphome::hub75::HUB75Display)];
-static ::esphome::hub75::HUB75Display *const matrix_display = reinterpret_cast<::esphome::hub75::HUB75Display *>(__matrix_display__pstorage);
 static void esphome__automation_id_3__fn();
 alignas(interval::IntervalCallback<esphome__automation_id_3__fn>) static unsigned char interval__interval_intervalcallback_id__pstorage[sizeof(interval::IntervalCallback<esphome__automation_id_3__fn>)];
 static interval::IntervalCallback<esphome__automation_id_3__fn> *const interval_intervalcallback_id = reinterpret_cast<interval::IntervalCallback<esphome__automation_id_3__fn> *>(interval__interval_intervalcallback_id__pstorage);
@@ -280,7 +251,6 @@ static constexpr size_t ESPHOME_LOOPING_COMPONENT_COUNT = \
   (1 * HasLoopOverride<i2s_audio::I2SAudioMicrophone>::value) + \
   (1 * HasLoopOverride<gpio::GPIOSwitch>::value) + \
   (1 * HasLoopOverride<template_::TemplateNumber>::value) + \
-  (1 * HasLoopOverride<::esphome::hub75::HUB75Display>::value) + \
   (1 * HasLoopOverride<interval::IntervalCallback<esphome__automation_id_3__fn>>::value) + \
   (1 * HasLoopOverride<interval::IntervalCallback<esphome__automation_id_4__fn>>::value);
 namespace esphome {
@@ -296,13 +266,14 @@ static constexpr const char * select_options[] PROGMEM = {"NONE", "ERROR", "WARN
 ESPHOME_FLASH_CONSTINIT static audio_dac::AudioDac * const speaker_audio_dacs[] PROGMEM = {onboard_es8311};
 static constexpr number::NumberRange number_range[] PROGMEM = {{0.0f, 100.0f, 1.0f}};
 static void esphome__automation_id__fn() {
-  matrix_app::on_boot(*::matrix_display);
+  display_app::on_boot();
+  parlio_diag::setup();
 }
 static void esphome__automation_id_3__fn() {
-  matrix_app::on_render_tick(*::matrix_display);
+  display_app::on_render_tick();
 }
 static void esphome__automation_id_4__fn() {
-  matrix_app::sample_and_log_diagnostics();
+  parlio_diag::sample_and_log(display_app::underrun_count());
 }
 // ========== AUTO GENERATED INCLUDE BLOCK END ==========="
 
@@ -1404,92 +1375,6 @@ void setup() {
   //       pullup: false
   //     number: 23
   //   update_interval: 4294967295ms
-  new(esp32_esp32internalgpiopin_id_2) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_2->set_pin(::GPIO_NUM_20);
-  esp32_esp32internalgpiopin_id_2->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_2->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_3) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_3->set_pin(::GPIO_NUM_21);
-  esp32_esp32internalgpiopin_id_3->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_3->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_4) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_4->set_pin(::GPIO_NUM_22);
-  esp32_esp32internalgpiopin_id_4->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_4->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_5) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_5->set_pin(::GPIO_NUM_23);
-  esp32_esp32internalgpiopin_id_5->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_5->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_6) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_6->set_pin(::GPIO_NUM_36);
-  esp32_esp32internalgpiopin_id_6->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_6->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_7) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_7->set_pin(::GPIO_NUM_33);
-  esp32_esp32internalgpiopin_id_7->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_7->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_8) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_8->set_pin(::GPIO_NUM_2);
-  esp32_esp32internalgpiopin_id_8->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_8->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_9) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_9->set_pin(::GPIO_NUM_3);
-  esp32_esp32internalgpiopin_id_9->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_9->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_10) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_10->set_pin(::GPIO_NUM_4);
-  esp32_esp32internalgpiopin_id_10->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_10->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_11) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_11->set_pin(::GPIO_NUM_5);
-  esp32_esp32internalgpiopin_id_11->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_11->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_13) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_13->set_pin(::GPIO_NUM_46);
-  esp32_esp32internalgpiopin_id_13->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_13->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_14) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_14->set_pin(::GPIO_NUM_48);
-  esp32_esp32internalgpiopin_id_14->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_14->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_15) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_15->set_pin(::GPIO_NUM_47);
-  esp32_esp32internalgpiopin_id_15->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_15->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(esp32_esp32internalgpiopin_id_12) esp32::ESP32InternalGPIOPin();
-  esp32_esp32internalgpiopin_id_12->set_pin(::GPIO_NUM_45);
-  esp32_esp32internalgpiopin_id_12->set_drive_strength(::GPIO_DRIVE_CAP_2);
-  esp32_esp32internalgpiopin_id_12->set_flags(gpio::Flags::FLAG_OUTPUT);
-  new(matrix_display) ::esphome::hub75::HUB75Display(Hub75Config{
-      .panel_width = 128,
-      .panel_height = 64,
-      .layout_rows = 2,
-      .layout_cols = 2,
-      .layout = ::Hub75PanelLayout::TOP_LEFT_DOWN,
-      .pins = Hub75Pins{
-      .r1 = static_cast<int8_t>(esp32_esp32internalgpiopin_id_2->get_pin()),
-      .g1 = static_cast<int8_t>(esp32_esp32internalgpiopin_id_3->get_pin()),
-      .b1 = static_cast<int8_t>(esp32_esp32internalgpiopin_id_4->get_pin()),
-      .r2 = static_cast<int8_t>(esp32_esp32internalgpiopin_id_5->get_pin()),
-      .g2 = static_cast<int8_t>(esp32_esp32internalgpiopin_id_6->get_pin()),
-      .b2 = static_cast<int8_t>(esp32_esp32internalgpiopin_id_7->get_pin()),
-      .a = static_cast<int8_t>(esp32_esp32internalgpiopin_id_8->get_pin()),
-      .b = static_cast<int8_t>(esp32_esp32internalgpiopin_id_9->get_pin()),
-      .c = static_cast<int8_t>(esp32_esp32internalgpiopin_id_10->get_pin()),
-      .d = static_cast<int8_t>(esp32_esp32internalgpiopin_id_11->get_pin()),
-      .e = static_cast<int8_t>(esp32_esp32internalgpiopin_id_12->get_pin()),
-      .lat = static_cast<int8_t>(esp32_esp32internalgpiopin_id_13->get_pin()),
-      .oe = static_cast<int8_t>(esp32_esp32internalgpiopin_id_14->get_pin()),
-      .clk = static_cast<int8_t>(esp32_esp32internalgpiopin_id_15->get_pin()),
-    },
-      .output_clock_speed = ::Hub75ClockSpeed::HZ_32M,
-      .min_refresh_rate = 80,
-      .double_buffer = true,
-      .brightness = 220,
-  });
-  matrix_display->set_update_interval(4294967295UL);
-  App.register_component_(matrix_display, 30);
-  matrix_display->set_auto_clear(false);
   // interval:
   //   - automation_id: automation_id_3
   //     id: interval_intervalcallback_id
@@ -1562,10 +1447,9 @@ void setup() {
   //   {}
   new(automation_id_2) Automation<float>(matrix_brightness->get_set_trigger());
   new(lambdaaction_id_3) StatelessLambdaAction<float>([](float x) -> void {
-    matrix_app::on_brightness_change(*matrix_display, x);
+    display_app::on_brightness_change(x);
   });
   automation_id_2->add_action(lambdaaction_id_3);
-  matrix_display->set_writer(matrix_app::render);
   interval_intervalcallback_id->set_update_interval(10000);
   new(interval_intervalcallback_id_2) interval::IntervalCallback<esphome__automation_id_4__fn>();
   App.register_component_(interval_intervalcallback_id_2, 31);

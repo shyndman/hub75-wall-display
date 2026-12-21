@@ -1,0 +1,50 @@
+# =============================================================================
+# Taskfile.yml — Build, test, and OTA deployment tasks for the ESP32-P4 wall
+# =============================================================================
+#
+# Entry point for building the standalone ESP-IDF firmware, running host-side
+# `hub75_p4` unit tests, and uploading `office_matrix.bin` over the air to the
+# 4x1 512x64 LED wall.
+#
+# Examples (from `esp/`):
+#   task test
+#   task build
+#   task ota
+#   task deploy HOST=192.168.85.19
+# =============================================================================
+
+version: "3"
+
+vars:
+  HOST: "192.168.85.19"
+  PORT: "3232"
+  BINARY: "build/office_matrix.bin"
+
+tasks:
+  build:
+    desc: Build the ESP32-P4 firmware (capped at 8 parallel jobs)
+    cmds:
+      - CMAKE_BUILD_PARALLEL_LEVEL=8 idf.py build
+
+  test:
+    desc: Compile and run host-side hub75_p4 row_packer unit tests
+    cmds:
+      - >-
+        g++ -std=c++20 -O2 -Wall -Wextra -Werror
+        components/hub75_p4/src/row_packer.cpp
+        components/hub75_p4/test/test_row_packer.cpp
+        -Icomponents/hub75_p4/include
+        -Icomponents/hub75_p4/src
+        -o /tmp/test_row_packer
+      - /tmp/test_row_packer
+
+  ota:
+    desc: Upload the built firmware binary over ESPHome OTA v2
+    cmds:
+      - ./scripts/ota-flash.sh --host {{.HOST}} --port {{.PORT}} --binary {{.BINARY}}
+
+  deploy:
+    desc: Build the firmware and upload it over ESPHome OTA v2
+    cmds:
+      - task: build
+      - task: ota

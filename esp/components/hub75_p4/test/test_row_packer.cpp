@@ -1,4 +1,20 @@
-// Host unit tests for row_packer: 180° 4x1 mapping, CIE-1931 LUT, control bits, and BCM OE windows.
+// =============================================================================
+// test_row_packer.cpp — Host-side unit tests for pure-CPU Row-Pair packing
+// =============================================================================
+//
+// How this file serves the wall display goal:
+//   Getting 180° panel rotation, upper/lower HUB75 RGB lane bit positions,
+//   LAT/OE/CLK_GATE control bits, CIE-1931 gamma, or BCM OE Window math wrong
+//   produces subtle visual artifacts (mirrored text, ghosting, dim-end banding)
+//   that are slow to debug by flashing hardware. Running these deterministic
+//   host tests catches packing and timing regressions in ~1 second before any
+//   ESP-IDF build or OTA flash.
+//
+// How to run on the host:
+//   g++ -std=c++20 -O2 -Wall -Wextra -Werror esp/components/hub75_p4/src/row_packer.cpp
+//       esp/components/hub75_p4/test/test_row_packer.cpp -Iesp/components/hub75_p4/include
+//       -Iesp/components/hub75_p4/src -o /tmp/test_row_packer && /tmp/test_row_packer
+// =============================================================================
 #include "row_packer.h"
 
 #include <cassert>

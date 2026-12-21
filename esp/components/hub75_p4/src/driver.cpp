@@ -1,4 +1,37 @@
-// PSRAM Framebuffer double-buffering, Core 1 scanout task, and vsync swap orchestration.
+// =============================================================================
+// driver.cpp — PSRAM double buffering, Core 1 scanout task, and vsync swap
+// =============================================================================
+//
+// How this file serves the wall display goal:
+//   Orchestrates the split between Core 0 (rendering into a logical 512x64
+//   PSRAM back Framebuffer) and Core 1 (streaming packed Row-Pairs into the
+//   16 KB internal-SRAM ParlioRing). This guarantees tear-free frame swaps,
+//   keeps Core 0 completely unblocked during scanout, and leaves Core 1 idle
+//   ~70-80% of the time between Row-Pair EOF wakeups.
+//
+// Tricky concurrency & timing details:
+//   1. Tear-free vsync swap at Row-Pair 0:
+//      `present()` sets `swap_pending_` and sleeps on a direct task notification.
+//      Core 1 only swaps `front_idx_`/`back_idx_` when `next_row_pair == 0`
+//      (the top of a new frame) and immediately wakes the presenter task, so
+//      the wall never shows half of an old frame and half of a new frame.
+//   2. Pre- and post-pack Underrun detection:
+//      With a 2-slot ring, AXI-GDMA is reading slot `(packed_seq + 1) % 2`
+//      while Core 1 packs `packed_seq % 2`. If `completed - packed_seq >= 2`
+//      either when Core 1 wakes up OR right after `pack_row_pair()` finishes,
+//      GDMA lapped Core 1. We increment `underrun_count_` and fast-forward
+//      `packed_seq = completed - 1` to resync onto the safest free slot.
+//   3. Deferred brightness remount after Row-Pair 31:
+//      Changing brightness rebuilds the GDMA OE Window descriptor chain, which
+//      requires stopping DMA briefly. When `next_row_pair == 0` sees a new
+//      `target_brightness_`, Row-Pair 31 is still being transmitted in the
+//      other slot — so we arm `brightness_remount_armed` and perform the
+//      stop/prefill/remount/start on the *next* EOF, after Row-Pair 31 finishes.
+//   4. Safe shutdown ordering:
+//      `shutdown()` detaches the ISR notify handle and stops DMA *before*
+//      waking Core 1 with `stop_requested_`, then spins on `scanout_exited_`
+//      so the GDMA EOF ISR can never notify a deleted FreeRTOS task.
+// =============================================================================
 #include "hub75_p4/driver.h"
 
 #include "parlio_ring.h"

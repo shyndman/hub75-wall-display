@@ -32,8 +32,8 @@ constexpr size_t CACHE_LINE_ALIGN = 64;
 constexpr size_t DMA_DESC_ALIGN = 8;
 constexpr size_t DMA_BURST_BYTES = 64;
 constexpr uint32_t PARLIO_PLL_HZ = 160'000'000;
-// Worst-case OE splits per Bit Plane: leading blank + active on + trailing blank.
-constexpr size_t MAX_OE_RUNS_PER_PLANE = 3;
+// Worst-case OE Window splits per Bit Plane: leading blank + active on + trailing blank.
+constexpr size_t MAX_OE_RUNS_PER_BIT_PLANE = 3;
 // Non-zero dummy transfer length required by PARLIO TX LL in continuous circular DMA mode.
 constexpr uint32_t PARLIO_LOOP_DUMMY_BIT_LEN = 0x01;
 
@@ -42,6 +42,51 @@ void IRAM_ATTR parlio_tx_isr(void * /*arg*/) {
   if (status != 0) {
     parlio_ll_clear_interrupt_status(&PARL_IO, status);
   }
+}
+
+void route_hub75_gpios(const Pins &p) {
+  const int8_t all_pins[] = {p.r1, p.g1, p.b1, p.r2, p.g2, p.b2, p.a, p.b, p.c, p.d, p.e, p.lat, p.oe, p.clk};
+  uint64_t pin_mask = 0;
+  for (int8_t pin : all_pins) {
+    pin_mask |= 1ULL << pin;
+  }
+  gpio_config_t io_conf{};
+  io_conf.pin_bit_mask = pin_mask;
+  io_conf.mode = GPIO_MODE_OUTPUT;
+  io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
+  io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  io_conf.intr_type = GPIO_INTR_DISABLE;
+  gpio_config(&io_conf);
+  for (int8_t pin : all_pins) {
+    gpio_set_drive_capability(static_cast<gpio_num_t>(pin), GPIO_DRIVE_CAP_2);
+  }
+  gpio_set_level(static_cast<gpio_num_t>(p.oe), 1);  // Blanked until transfer starts
+
+  const auto &parlio_group = soc_parlio_signals[0];
+  const int data_pins[16] = {
+      p.b2, p.b1, p.g2, p.g1, p.r2, p.r1, GPIO_NUM_NC, GPIO_NUM_NC,
+      p.oe, p.lat, p.a, p.b, p.c, p.d, p.e, GPIO_NUM_NC,
+  };
+  for (size_t i = 0; i < 16; ++i) {
+    if (data_pins[i] >= 0) {
+      gpio_func_sel(static_cast<gpio_num_t>(data_pins[i]), PIN_FUNC_GPIO);
+      esp_rom_gpio_connect_out_signal(data_pins[i], parlio_group.tx_units[0].data_sigs[i], false, false);
+    }
+  }
+  gpio_func_sel(static_cast<gpio_num_t>(p.clk), PIN_FUNC_GPIO);
+  esp_rom_gpio_connect_out_signal(p.clk, parlio_group.tx_units[0].clk_out_sig, false, false);
+}
+
+size_t count_slot_segments(uint8_t brightness) {
+  size_t segs = 0;
+  for (uint8_t bit_plane = 0; bit_plane < BIT_DEPTH; ++bit_plane) {
+    const OeWindow win = compute_oe_window(bit_plane, brightness);
+    segs += 1;
+    segs += (win.leading_blank + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS;
+    segs += (win.active_on + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS;
+    segs += (win.trailing_blank + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS;
+  }
+  return segs;
 }
 
 }  // namespace
@@ -166,24 +211,6 @@ bool ParlioRing::allocate_slots() {
 
 // Configures all 14 HUB75 GPIOs, 16-bit clock-gated PARLIO TX LL, and output signal routing.
 bool ParlioRing::configure_gpio_and_parlio(const Config &config) {
-  const Pins &p = config.pins;
-  const int8_t all_pins[] = {p.r1, p.g1, p.b1, p.r2, p.g2, p.b2, p.a, p.b, p.c, p.d, p.e, p.lat, p.oe, p.clk};
-  uint64_t pin_mask = 0;
-  for (int8_t pin : all_pins) {
-    pin_mask |= 1ULL << pin;
-  }
-  gpio_config_t io_conf{};
-  io_conf.pin_bit_mask = pin_mask;
-  io_conf.mode = GPIO_MODE_OUTPUT;
-  io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
-  io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  io_conf.intr_type = GPIO_INTR_DISABLE;
-  gpio_config(&io_conf);
-  for (int8_t pin : all_pins) {
-    gpio_set_drive_capability(static_cast<gpio_num_t>(pin), GPIO_DRIVE_CAP_2);
-  }
-  gpio_set_level(static_cast<gpio_num_t>(p.oe), 1);  // Blanked until transfer starts
-
   PERIPH_RCC_ATOMIC() {
     parlio_ll_enable_bus_clock(0, true);
     parlio_ll_reset_register(0);
@@ -217,8 +244,7 @@ bool ParlioRing::configure_gpio_and_parlio(const Config &config) {
                                     config.clk_phase_inverted ? PARLIO_SHIFT_EDGE_POS : PARLIO_SHIFT_EDGE_NEG);
   parlio_ll_clear_interrupt_status(&PARL_IO, PARLIO_LL_EVENT_TX_MASK);
 
-  const auto &parlio_group = soc_parlio_signals[0];
-  err = esp_intr_alloc_intrstatus(parlio_group.tx_irq_id, ESP_INTR_FLAG_LOWMED | ESP_INTR_FLAG_IRAM,
+  err = esp_intr_alloc_intrstatus(soc_parlio_signals[0].tx_irq_id, ESP_INTR_FLAG_LOWMED | ESP_INTR_FLAG_IRAM,
                                   reinterpret_cast<uint32_t>(parlio_ll_get_interrupt_status_reg(&PARL_IO)),
                                   PARLIO_LL_EVENT_TX_MASK, parlio_tx_isr, nullptr, &parlio_intr_);
   if (err != ESP_OK) {
@@ -226,19 +252,7 @@ bool ParlioRing::configure_gpio_and_parlio(const Config &config) {
     return false;
   }
 
-  const int data_pins[16] = {
-      p.b2,        p.b1,        p.g2, p.g1, p.r2, p.r1, GPIO_NUM_NC, GPIO_NUM_NC,
-      p.oe,        p.lat,       p.a,  p.b,  p.c,  p.d,  p.e,         GPIO_NUM_NC,
-  };
-  for (size_t i = 0; i < 16; ++i) {
-    if (data_pins[i] >= 0) {
-      gpio_func_sel(static_cast<gpio_num_t>(data_pins[i]), PIN_FUNC_GPIO);
-      esp_rom_gpio_connect_out_signal(data_pins[i], parlio_group.tx_units[0].data_sigs[i], false, false);
-    }
-  }
-  gpio_func_sel(static_cast<gpio_num_t>(p.clk), PIN_FUNC_GPIO);
-  esp_rom_gpio_connect_out_signal(p.clk, parlio_group.tx_units[0].clk_out_sig, false, false);
-
+  route_hub75_gpios(config.pins);
   ESP_LOGI(TAG, "PARLIO TX ready: clk=%.2f MHz (div=%" PRIu32 ")",
            static_cast<float>(PARLIO_PLL_HZ / clk_div.integer) / 1e6f, clk_div.integer);
   return true;
@@ -275,9 +289,9 @@ bool ParlioRing::configure_gdma_ring() {
   }
 
   size_t per_slot_cap = 0;
-  for (uint8_t bit = 0; bit < BIT_DEPTH; ++bit) {
-    const size_t pad = bcm_padding_words(bit);
-    per_slot_cap += 1 + ((pad + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS) + MAX_OE_RUNS_PER_PLANE;
+  for (uint8_t bit_plane = 0; bit_plane < BIT_DEPTH; ++bit_plane) {
+    const size_t pad = bcm_padding_words(bit_plane);
+    per_slot_cap += 1 + ((pad + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS) + MAX_OE_RUNS_PER_BIT_PLANE;
   }
   const size_t ring_capacity = per_slot_cap * SCANOUT_SLOT_COUNT;
 
@@ -297,30 +311,19 @@ bool ParlioRing::configure_gdma_ring() {
 
 // Mounts all Scanout Slots into one closed circular GDMA chain, marking EOF at each slot boundary.
 bool ParlioRing::mount_ring(uint8_t brightness) {
-  size_t segs_per_slot = 0;
-  for (uint8_t bit = 0; bit < BIT_DEPTH; ++bit) {
-    const OeWindow win = compute_oe_window(bit, brightness);
-    segs_per_slot += 1;
-    segs_per_slot += (win.leading_blank + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS;
-    segs_per_slot += (win.active_on + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS;
-    segs_per_slot += (win.trailing_blank + PAD_CHUNK_WORDS - 1) / PAD_CHUNK_WORDS;
-  }
+  const size_t segs_per_slot = count_slot_segments(brightness);
   const size_t total_segs = segs_per_slot * SCANOUT_SLOT_COUNT;
 
   size_t idx = 0;
   for (size_t s = 0; s < SCANOUT_SLOT_COUNT; ++s) {
     const size_t slot_end_idx = (s + 1) * segs_per_slot;
     auto mount_seg = [&](void *buf, size_t bytes) -> bool {
-      const bool is_slot_end = (idx + 1 == slot_end_idx);
-      const bool is_ring_end = (idx + 1 == total_segs);
       gdma_buffer_mount_config_t cfg{};
       cfg.buffer = buf;
       cfg.buffer_alignment = 1;
       cfg.length = bytes;
-      cfg.flags.mark_eof = is_slot_end;
-      // Intermediate descriptors MUST link to the next item (GDMA_FINAL_LINK_TO_DEFAULT);
-      // only the final descriptor loops back to the head of the circular ring.
-      cfg.flags.mark_final = is_ring_end ? GDMA_FINAL_LINK_TO_HEAD : GDMA_FINAL_LINK_TO_DEFAULT;
+      cfg.flags.mark_eof = (idx + 1 == slot_end_idx);
+      cfg.flags.mark_final = (idx + 1 == total_segs) ? GDMA_FINAL_LINK_TO_HEAD : GDMA_FINAL_LINK_TO_DEFAULT;
       const esp_err_t err = gdma_link_mount_buffers(dma_link_, static_cast<int>(idx), &cfg, 1, nullptr);
       if (err != ESP_OK) {
         ESP_LOGE(TAG, "gdma_link_mount_buffers failed at %zu/%zu: %s", idx, total_segs, esp_err_to_name(err));
@@ -341,16 +344,15 @@ bool ParlioRing::mount_ring(uint8_t brightness) {
       return true;
     };
 
-    for (uint8_t bit = 0; bit < BIT_DEPTH; ++bit) {
-      uint16_t *pixels = slots_[s].pixels_dma + static_cast<size_t>(bit) * WIDTH;
-      const OeWindow win = compute_oe_window(bit, brightness);
+    for (uint8_t bit_plane = 0; bit_plane < BIT_DEPTH; ++bit_plane) {
+      uint16_t *pixels = slots_[s].pixels_dma + static_cast<size_t>(bit_plane) * WIDTH;
+      const OeWindow win = compute_oe_window(bit_plane, brightness);
       if (!mount_seg(pixels, WIDTH * sizeof(uint16_t)) || !mount_pad(slots_[s].pad_off_dma, win.leading_blank) ||
           !mount_pad(slots_[s].pad_on_dma, win.active_on) || !mount_pad(slots_[s].pad_off_dma, win.trailing_blank)) {
         return false;
       }
     }
   }
-
   return true;
 }
 

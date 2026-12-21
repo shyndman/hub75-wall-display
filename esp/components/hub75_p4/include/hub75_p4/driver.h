@@ -48,6 +48,8 @@ class Driver {
   static void scanout_task_entry(void *arg);
   void scanout_loop();
   void prefill_ring();
+  bool record_underrun_if_lapped(uint32_t completed, uint32_t &packed_seq);
+  void apply_brightness_remount();
 
   ParlioRing *ring_{nullptr};
   uint32_t *framebuffers_[2]{nullptr, nullptr};

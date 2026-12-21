@@ -2,16 +2,15 @@
 // driver.h — Public API for the double-buffered ESP32-P4 HUB75 streaming driver
 // =============================================================================
 //
-// Why this file exists:
-//   To enable smooth, tear-free animation on the 4x1 512x64 wall while leaving
-//   internal SRAM and Core 0 free for networking and image decoding, this driver
-//   splits work cleanly across memory tiers and CPU cores:
-//     - Two full 512x64 RGBX8888 Framebuffers (2 x 128 KB) live in external PSRAM.
-//     - Core 0 draws directly into back_buffer() in logical (x, y) coordinates
-//       with zero coordinate transforms, then calls present().
-//     - Core 1 runs a lightweight scanout task that packs one Row-Pair at a time
-//       (applying 180° rotation and CIE-1931 gamma) into a 2-slot (~16 KB)
-//       internal-SRAM ring streamed continuously by AXI-GDMA + PARLIO TX at 32 MHz.
+// Drives the 4x1 512x64 wall with smooth, tear-free updates while leaving
+// internal SRAM and Core 0 free for networking and image decoding by splitting
+// work across memory tiers and CPU cores:
+//   - Two full 512x64 RGBX8888 Framebuffers (2 x 128 KB) live in external PSRAM.
+//   - Core 0 draws directly into back_buffer() in logical (x, y) coordinates
+//     with zero coordinate transforms, then calls present().
+//   - Core 1 runs a lightweight scanout task that packs one Row-Pair at a time
+//     (applying 180° rotation and CIE-1931 gamma) into a 2-slot (~16 KB)
+//     internal-SRAM ring streamed continuously by AXI-GDMA + PARLIO TX at 32 MHz.
 //
 // Typical usage (from Core 0):
 //   hub75_p4::Driver driver;

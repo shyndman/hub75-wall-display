@@ -2,14 +2,11 @@
 // display_app.cpp — HUB75 wall bringup, brightness hook, and test-pattern draw
 // =============================================================================
 //
-// How this file serves the wall display goal:
-//   Provides the Core 0 application entry points that initialize `hub75_p4`,
-//   wire Home Assistant brightness changes into the driver, and render a
-//   deterministic 4-bar RGBW verification pattern (one solid 128x64 bar per
-//   physical panel: Red, Green, Blue, White from logical left to right).
-//   Checking those four bars on the physical wall immediately confirms panel
-//   order, 180° rotation, RGB lane wiring, and tear-free `present()` timing
-//   before plugging in networked frame sources.
+// Core 0 application entry points that initialize `hub75_p4`, forward Home
+// Assistant brightness changes, and render a 4-bar RGBW verification pattern
+// (one solid 128x64 bar per physical panel: Red, Green, Blue, White from
+// logical left to right) to confirm panel order, 180° rotation, RGB wiring,
+// and tear-free `present()` timing before plugging in networked frame sources.
 // =============================================================================
 #include "app/display_app.h"
 

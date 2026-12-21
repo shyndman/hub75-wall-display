@@ -2,13 +2,11 @@
 // row_packer.h — Pure-CPU Row-Pair packing, CIE-1931 LUT, and BCM OE Window math
 // =============================================================================
 //
-// Why this file exists:
-//   To eliminate the ~57 ms/frame per-pixel coordinate transform bottleneck and
-//   keep the inner scanout loop fast enough for Core 1's ~320 us Row-Pair budget,
-//   all pixel-to-bitstream conversion is isolated here as pure, hardware-free C++.
-//   That lets Core 1 stream rows straight from a logical PSRAM Framebuffer into a
-//   16 KB SRAM ring while also enabling fast host-side unit tests (g++) with zero
-//   ESP-IDF or hardware dependencies.
+// Pure, hardware-free C++ pixel-to-bitstream conversion for Core 1's scanout
+// loop (~320 us budget per Row-Pair at 32 MHz). Streaming rows straight from a
+// logical PSRAM Framebuffer into a 16 KB SRAM ring eliminates per-pixel
+// coordinate transforms (~57 ms/frame) while keeping the packing and timing
+// math testable on the host with g++ and zero ESP-IDF dependencies.
 //
 // 16-bit PARLIO TX word layout:
 //   Each pixel or padding clock outputs one 16-bit word across PARLIO data[15:0]:

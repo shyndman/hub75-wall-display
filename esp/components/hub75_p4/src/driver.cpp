@@ -2,14 +2,12 @@
 // driver.cpp — PSRAM double buffering, Core 1 scanout task, and vsync swap
 // =============================================================================
 //
-// How this file serves the wall display goal:
-//   Orchestrates the split between Core 0 (rendering into a logical 512x64
-//   PSRAM back Framebuffer) and Core 1 (streaming packed Row-Pairs into the
-//   16 KB internal-SRAM ParlioRing). This guarantees tear-free frame swaps,
-//   keeps Core 0 completely unblocked during scanout, and leaves Core 1 idle
-//   ~70-80% of the time between Row-Pair EOF wakeups.
+// Orchestrates the split between Core 0 (rendering into a logical 512x64 PSRAM
+// back Framebuffer) and Core 1 (streaming packed Row-Pairs into the 16 KB
+// internal-SRAM ParlioRing), providing tear-free frame swaps while keeping
+// Core 0 unblocked and Core 1 idle ~70-80% of the time between EOF wakeups.
 //
-// Tricky concurrency & timing details:
+// Concurrency & timing details:
 //   1. Tear-free vsync swap at Row-Pair 0:
 //      `present()` sets `swap_pending_` and sleeps on a direct task notification.
 //      Core 1 only swaps `front_idx_`/`back_idx_` when `next_row_pair == 0`

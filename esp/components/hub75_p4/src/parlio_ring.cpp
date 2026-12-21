@@ -2,14 +2,12 @@
 // parlio_ring.cpp — ESP32-P4 PARLIO TX LL + circular AXI-GDMA Scanout Slot ring
 // =============================================================================
 //
-// How this file serves the wall display goal:
-//   Instead of holding all 32 Row-Pairs (~272 KB) in internal SRAM, ParlioRing
-//   keeps only two Scanout Slots (~16 KB) in internal SRAM and lets AXI-GDMA
-//   loop over them forever at 32 MHz. That frees ~256 KB of internal SRAM for
-//   double buffering (via PSRAM) and future networking/image-decoding work
-//   while maintaining rock-solid, zero-underrun PARLIO timing.
+// Keeps only two Scanout Slots (~16 KB) in internal SRAM and lets AXI-GDMA loop
+// over them continuously at 32 MHz instead of holding all 32 Row-Pairs (~272 KB)
+// in internal SRAM, freeing ~256 KB for double buffering and future networking
+// and image-decoding work while maintaining zero-underrun PARLIO timing.
 //
-// Tricky hardware details:
+// Hardware details:
 //   1. Non-cacheable L2MEM mirrors (`CACHE_LL_L2MEM_NON_CACHE_ADDR`):
 //      ESP32-P4's L2 cache sits between CPU cores and L2MEM, whereas AXI-GDMA
 //      reads L2MEM directly. After allocating each slot, we writeback+invalidate

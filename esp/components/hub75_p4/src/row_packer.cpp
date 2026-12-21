@@ -2,18 +2,14 @@
 // row_packer.cpp — Pure-CPU Row-Pair packing, CIE-1931 LUT, and BCM OE timing
 // =============================================================================
 //
-// How this file serves the wall display goal:
-//   To stream 512x64 @ 32 MHz (~97.7 Hz) out of a 16 KB internal-SRAM ping-pong
-//   ring without dropping frames or burning Core 0 CPU, Core 1 must pack one
-//   Row-Pair (512 upper + 512 lower pixels x 8 Bit Planes) well inside the
-//   ~320 us Row-Pair transmission budget.
+// Packs one 512x64 Row-Pair (512 upper + 512 lower pixels across 8 Bit Planes)
+// sequentially out of PSRAM into a 16 KB internal-SRAM Scanout Slot well inside
+// Core 1's ~320 us Row-Pair budget at 32 MHz (~97.7 Hz wall refresh). Applying
+// the 180° panel-chain reversal and CIE-1931 gamma lookup on the fly eliminates
+// both the old driver's per-pixel coordinate transforms (~57 ms/frame) and any
+// intermediate transformed buffer.
 //
-//   Doing the 180° panel-chain reversal and CIE-1931 gamma lookup on the fly
-//   while streaming sequentially out of PSRAM eliminates both the old driver's
-//   per-pixel coordinate transform overhead (~57 ms/frame) and any intermediate
-//   transformed buffer.
-//
-// Tricky parts explained inline:
+// Key details:
 //   - Binary Code Modulation (BCM) OE Windows: Bit Planes 0..4 share one base
 //     padding window (511 words) with halving active_on durations, while Bit
 //     Planes 5..7 double their padding windows (511, 1022, 2044 words) so all 8

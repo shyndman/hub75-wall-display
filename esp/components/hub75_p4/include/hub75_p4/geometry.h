@@ -2,15 +2,12 @@
 // geometry.h — Panel geometry, pinout, and pixel format for the 4x1 512x64 wall
 // =============================================================================
 //
-// Why this file exists:
-//   This work replaces a general-purpose, single-buffered HUB75 driver (which
-//   spent ~57 ms/frame doing per-pixel coordinate transforms and ~272 KB of
-//   internal SRAM) with a streaming driver built specifically for our 4x1
-//   right-to-left (180°-rotated) 512x64 LED wall.
-//
-//   By fixing the wall's geometry and RGBX8888 pixel layout in one lightweight,
-//   hardware-independent header, both the ESP32-P4 firmware and host-side unit
-//   tests share a single source of truth with zero ESP-IDF dependencies.
+// Defines the fixed 4x1 right-to-left (180°-rotated) 512x64 wall geometry and
+// RGBX8888 pixel layout in one lightweight, hardware-independent header so both
+// the ESP32-P4 firmware and host-side unit tests share a single source of truth
+// with zero ESP-IDF dependencies. Fixing the geometry here avoids the per-pixel
+// coordinate transforms (~57 ms/frame) and ~272 KB internal-SRAM buffer of the
+// general-purpose driver it replaces.
 //
 // Example:
 //   uint32_t *fb = driver.back_buffer();

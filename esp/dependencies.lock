@@ -159,8 +159,7 @@ direct_dependencies:
 - espressif/ip101
 - espressif/mdns
 - espressif/wifi_remote_over_eppp
-- idf
 - zorxx/multipart-parser
-manifest_hash: 9c59cdcc8a5e4219ac05dd814402d94895ed38af5213709cc8e8f90c65ff54ba
+manifest_hash: 935d1e1d38db1f142248bca417998ecfc93e6f61b1fe65930324f62d28d062ff
 target: esp32p4
 version: 3.0.0

@@ -54,7 +54,6 @@
 #include "esphome/components/globals/globals_component.h"
 #include "esphome/components/gpio/switch/gpio_switch.h"
 #include "esphome/components/homeassistant/time/homeassistant_time.h"
-#include "esphome/components/hub75/hub75_component.h"
 #include "esphome/components/i2c/i2c.h"
 #include "esphome/components/i2c/i2c_bus.h"
 #include "esphome/components/i2c/i2c_bus_arduino.h"

@@ -34,7 +34,7 @@ endif()
 idf_component_register(
     SRCS ${app_sources}
     INCLUDE_DIRS "." "esphome"
-    REQUIRES ${ESPHOME_PROJECT_BUILTIN_COMPONENTS} esp-hub75
+    REQUIRES ${ESPHOME_PROJECT_BUILTIN_COMPONENTS} hub75_p4
 )
 
 # ESPHome linker options

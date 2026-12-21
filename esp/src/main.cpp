@@ -265,15 +265,17 @@ static void esphome__button_applybutton_id__fn(button::Button * entity) {
 static constexpr const char * select_options[] PROGMEM = {"NONE", "ERROR", "WARN", "INFO", "DEBUG"};
 ESPHOME_FLASH_CONSTINIT static audio_dac::AudioDac * const speaker_audio_dacs[] PROGMEM = {onboard_es8311};
 static constexpr number::NumberRange number_range[] PROGMEM = {{0.0f, 100.0f, 1.0f}};
+static display_app::DisplayApp g_display_app;
+static parlio_diag::ParlioDiag g_parlio_diag;
 static void esphome__automation_id__fn() {
-  display_app::on_boot();
-  parlio_diag::setup();
+  g_display_app.on_boot();
+  g_parlio_diag.setup(display_app::MATRIX_PINS);
 }
 static void esphome__automation_id_3__fn() {
-  display_app::on_render_tick();
+  g_display_app.on_render_tick();
 }
 static void esphome__automation_id_4__fn() {
-  parlio_diag::sample_and_log(display_app::underrun_count());
+  g_parlio_diag.sample_and_log(g_display_app.underrun_count());
 }
 // ========== AUTO GENERATED INCLUDE BLOCK END ==========="
 
@@ -1447,7 +1449,7 @@ void setup() {
   //   {}
   new(automation_id_2) Automation<float>(matrix_brightness->get_set_trigger());
   new(lambdaaction_id_3) StatelessLambdaAction<float>([](float x) -> void {
-    display_app::on_brightness_change(x);
+    g_display_app.on_brightness_change(x);
   });
   automation_id_2->add_action(lambdaaction_id_3);
   interval_intervalcallback_id->set_update_interval(10000);

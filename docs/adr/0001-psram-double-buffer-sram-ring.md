@@ -9,6 +9,6 @@ We store two 512×64 `RGBX8888` **Framebuffers** (256 KB total) in external PSRA
 
 ## Consequences
 
-- Frees ~253 KB of internal SRAM and drops Core 0 frame submission to an atomic pointer swap at row 0 (blocking at most one ~7.7 ms refresh period).
+- Frees ~253 KB of internal SRAM and drops Core 0 frame submission to an atomic pointer swap at **Row-Pair** 0 (blocking at most one ~10.2 ms refresh period at 32 MHz / ~98 Hz).
 - Spends ~15–30% of Core 1 continuously packing **Row-Pairs** in 180°-rotated 4×1 wire order, leaving ~70–85% of Core 1 and ~95%+ of Core 0 free for networking and decoding.
 - Starts at 2 **Scanout Slots** (strict ping-pong) with a self-looping circular AXI-GDMA ring and an atomic underrun counter so we only increase ring depth if real stalls appear.

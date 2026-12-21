@@ -1,0 +1,12 @@
+name: esphome
+version: 2026.12.1
+description: ESPHome firmware runtime and generated code
+supplier: 'Organization: Open Home Foundation'
+license: GPL-3.0-only
+repository: https://github.com/esphome/esphome
+purl: pkg:github/esphome/esphome@2026.12.1
+manifests:
+  - dest: esphome/components/hub75
+    manifest:
+      name: hub75
+      description: Local external component

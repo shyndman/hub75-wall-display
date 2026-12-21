@@ -1,0 +1,28 @@
+.opencode
+.cache/
+log/
+tmp/
+build/
+__pycache__/
+sdkconfig
+sdkconfig.old
+sdkconfig.defaults.local
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+.idea/
+*.iml
+*.tmp
+*.log
+managed_components/
+
+# Git worktrees (Crystal)
+/worktrees/
+/worktree-*/
+
+# Root-level symlinks managed by unroot-llm-files-pre-commit hook
+# These are symlinks pointing to files in .llm/ and should not be committed
+# The actual files are stored in .llm/ - commit changes there instead
+/CLAUDE.md

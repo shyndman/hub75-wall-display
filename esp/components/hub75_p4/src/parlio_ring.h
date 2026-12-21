@@ -2,17 +2,12 @@
 // parlio_ring.h — ESP32-P4 PARLIO TX LL + circular AXI-GDMA Scanout Slot ring
 // =============================================================================
 //
-// Why this file exists:
-//   Standard HUB75 drivers allocate a full 32-Row-Pair bitstream (~272 KB) in
-//   internal SRAM so DMA can loop over the whole frame autonomously. On ESP32-P4,
-//   that leaves no internal SRAM for double buffering and starves Wi-Fi/TLS/app
-//   heaps.
-//
-//   ParlioRing replaces that 272 KB buffer with a tiny 2-slot (~16 KB) circular
-//   AXI-GDMA ring in internal SRAM. Hardware loops over the two Scanout Slots
-//   continuously at 32 MHz without ever stalling the PARLIO TX FIFO, firing an
-//   EOF interrupt at each slot boundary so Core 1 can pack the next Row-Pair
-//   into the just-finished slot.
+// Replaces a full-frame (~272 KB) internal-SRAM HUB75 bitstream with a 2-slot
+// (~16 KB) circular AXI-GDMA ring in internal SRAM, freeing ~256 KB of internal
+// SRAM for double buffering and Wi-Fi/TLS/app heaps. Hardware loops over the
+// two Scanout Slots continuously at 32 MHz without stalling the PARLIO TX FIFO,
+// firing an EOF interrupt at each slot boundary so Core 1 can pack the next
+// Row-Pair into the just-finished slot.
 //
 // Lifecycle:
 //   ParlioRing ring;

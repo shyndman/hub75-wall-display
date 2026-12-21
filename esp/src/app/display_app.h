@@ -2,12 +2,10 @@
 // display_app.h — Application-level HUB75 wall controller and test renderer
 // =============================================================================
 //
-// Why this file exists:
-//   Bridges the standalone ESPHome runtime in `esp/src/main.cpp` (boot sequence,
-//   periodic render interval, and Home Assistant brightness slider) to the
-//   double-buffered `hub75_p4::Driver`. Keeping this wiring in a small app class
-//   isolates future network/image-decoding producers from ESPHome's generated
-//   `main.cpp` boilerplate.
+// Bridges the standalone ESPHome runtime in `esp/src/main.cpp` (boot sequence,
+// periodic render interval, and Home Assistant brightness slider) to the
+// double-buffered `hub75_p4::Driver`, isolating future network and image-
+// decoding frame producers from ESPHome's generated `main.cpp` boilerplate.
 //
 // Example (as wired in esp/src/main.cpp):
 //   g_display_app.on_boot();                  // Initialize 512x64 driver + first frame

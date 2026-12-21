@@ -2,15 +2,11 @@
 // parlio_diag.h — Non-invasive PARLIO/AXI-GDMA health and PCNT pulse diagnostics
 // =============================================================================
 //
-// Why this file exists:
-//   Because the new streaming driver runs AXI-GDMA in a continuous circular ring
-//   at 32 MHz, silent stalls, FIFO underruns, or missed Core 1 Scanout Slots would
-//   otherwise look like a frozen or blank wall with no obvious clue why.
-//
-//   ParlioDiag passively samples the PARLIO TX and AXI-GDMA hardware registers and
-//   counts real rising edges on CLK, LAT, and OE via the ESP32-P4 Pulse Counter
-//   (PCNT) peripheral — without altering GPIO output routing — so we can verify
-//   32 MHz output health and catch the exact first-fault snapshot in device logs.
+// Passively samples the ESP32-P4 PARLIO TX and AXI-GDMA hardware registers and
+// counts real rising edges on CLK, LAT, and OE via the Pulse Counter (PCNT)
+// peripheral — without altering GPIO output routing — to verify 32 MHz output
+// health and capture the exact first-fault snapshot in device logs if circular
+// DMA ever stalls or Core 1 suffers a Scanout Slot Underrun.
 //
 // Example (as wired in esp/src/main.cpp):
 //   g_parlio_diag.setup(display_app::MATRIX_PINS);

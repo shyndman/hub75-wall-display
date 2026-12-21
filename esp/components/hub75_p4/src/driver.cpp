@@ -43,18 +43,20 @@ bool Driver::init(const Config &config) {
   front_idx_ = 0;
   back_idx_ = 1;
   stop_requested_.store(false, std::memory_order_release);
+  scanout_exited_.store(false, std::memory_order_release);
   swap_pending_.store(false, std::memory_order_release);
   target_brightness_.store(config.brightness, std::memory_order_release);
   applied_brightness_ = config.brightness;
   underrun_count_.store(0, std::memory_order_release);
 
-  prefill_ring(0);
+  prefill_ring();
 
   const BaseType_t created = xTaskCreatePinnedToCore(
       &Driver::scanout_task_entry, "hub75_scanout", SCANOUT_TASK_STACK_BYTES, this, SCANOUT_TASK_PRIORITY,
       &scanout_task_, SCANOUT_CORE);
   if (created != pdPASS) {
     ESP_LOGE(TAG, "Failed to spawn Core 1 scanout task");
+    scanout_exited_.store(true, std::memory_order_release);
     shutdown();
     return false;
   }
@@ -69,12 +71,18 @@ bool Driver::init(const Config &config) {
 }
 
 void Driver::shutdown() {
+  // Quiesce DMA notifications before stopping Core 1 so the EOF ISR cannot notify a deleted task.
+  if (ring_) {
+    ring_->set_notify_task(nullptr);
+    ring_->stop();
+  }
   if (scanout_task_) {
     stop_requested_.store(true, std::memory_order_release);
     xTaskNotifyGive(scanout_task_);
-    while (scanout_task_ != nullptr) {
+    while (!scanout_exited_.load(std::memory_order_acquire)) {
       vTaskDelay(1);
     }
+    scanout_task_ = nullptr;
   }
   if (ring_) {
     ring_->shutdown();
@@ -99,25 +107,27 @@ void Driver::set_brightness(uint8_t brightness) { target_brightness_.store(brigh
 
 uint32_t Driver::underrun_count() const { return underrun_count_.load(std::memory_order_relaxed); }
 
-void Driver::prefill_ring(uint8_t start_row) {
+void Driver::prefill_ring() {
   const uint32_t *front = framebuffers_[front_idx_];
   for (size_t s = 0; s < SCANOUT_SLOT_COUNT; ++s) {
-    auto &slot = ring_->slot(s);
-    const uint8_t row = static_cast<uint8_t>((start_row + s) % ROW_PAIRS);
-    pack_row_pair(front, row, slot.pixels_nc, slot.pad_on_nc, slot.pad_off_nc);
+    pack_row_pair(front, static_cast<uint8_t>(s % ROW_PAIRS), ring_->slot_write_view(s));
   }
 }
 
 void Driver::scanout_task_entry(void *arg) {
   auto *self = static_cast<Driver *>(arg);
   self->scanout_loop();
-  self->scanout_task_ = nullptr;
+  self->scanout_exited_.store(true, std::memory_order_release);
   vTaskDelete(nullptr);
 }
 
+// Wakes on every Scanout Slot EOF from AXI-GDMA, packs the next Row-Pair into the completed slot,
+// detects underruns before and after packing, swaps Framebuffers at Row-Pair 0, and applies
+// brightness changes only after Row-Pair 31 finishes transmitting.
 void Driver::scanout_loop() {
   uint32_t packed_seq = 0;
-  uint8_t next_row = static_cast<uint8_t>(SCANOUT_SLOT_COUNT % ROW_PAIRS);
+  uint8_t next_row_pair = static_cast<uint8_t>(SCANOUT_SLOT_COUNT % ROW_PAIRS);
+  bool brightness_remount_armed = false;
 
   while (!stop_requested_.load(std::memory_order_acquire)) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -125,7 +135,7 @@ void Driver::scanout_loop() {
       break;
     }
 
-    const uint32_t completed = ring_->completed_slots();
+    uint32_t completed = ring_->completed_slots();
     const uint32_t pending = completed - packed_seq;
     if (pending == 0) {
       continue;
@@ -133,12 +143,25 @@ void Driver::scanout_loop() {
 
     if (pending >= SCANOUT_SLOT_COUNT) {
       underrun_count_.fetch_add(pending - SCANOUT_SLOT_COUNT + 1, std::memory_order_relaxed);
-      // Resync to the most recently completed slot so we don't overwrite the slot DMA is actively reading.
       packed_seq = completed - 1;
     }
 
     while (packed_seq != completed) {
-      if (next_row == 0) {
+      if (brightness_remount_armed) {
+        // Row-Pair 31 just finished transmitting; safe to stop, remount OE windows, and restart at Row-Pair 0.
+        brightness_remount_armed = false;
+        const uint8_t desired = target_brightness_.load(std::memory_order_acquire);
+        applied_brightness_ = desired;
+        ring_->stop();
+        prefill_ring();
+        ring_->remount_brightness(desired);
+        ring_->start();
+        packed_seq = 0;
+        next_row_pair = static_cast<uint8_t>(SCANOUT_SLOT_COUNT % ROW_PAIRS);
+        break;
+      }
+
+      if (next_row_pair == 0) {
         if (swap_pending_.load(std::memory_order_acquire)) {
           std::swap(front_idx_, back_idx_);
           swap_pending_.store(false, std::memory_order_release);
@@ -147,26 +170,25 @@ void Driver::scanout_loop() {
             xTaskNotifyGive(presenter);
           }
         }
-
-        const uint8_t desired = target_brightness_.load(std::memory_order_acquire);
-        if (desired != applied_brightness_) {
-          applied_brightness_ = desired;
-          ring_->stop();
-          prefill_ring(0);
-          ring_->remount_brightness(desired);
-          ring_->start();
-          packed_seq = 0;
-          next_row = static_cast<uint8_t>(SCANOUT_SLOT_COUNT % ROW_PAIRS);
-          break;
+        if (target_brightness_.load(std::memory_order_acquire) != applied_brightness_) {
+          // Row-Pair 31 is currently transmitting in the other slot; arm remount for its EOF.
+          brightness_remount_armed = true;
         }
       }
 
       const size_t slot_idx = packed_seq % SCANOUT_SLOT_COUNT;
-      auto &slot = ring_->slot(slot_idx);
-      pack_row_pair(framebuffers_[front_idx_], next_row, slot.pixels_nc, slot.pad_on_nc, slot.pad_off_nc);
+      pack_row_pair(framebuffers_[front_idx_], next_row_pair, ring_->slot_write_view(slot_idx));
 
-      ++packed_seq;
-      next_row = static_cast<uint8_t>((next_row + 1) % ROW_PAIRS);
+      // Catch deadlines crossed while pack_row_pair was writing into slot_idx.
+      const uint32_t completed_after = ring_->completed_slots();
+      if (completed_after - packed_seq >= SCANOUT_SLOT_COUNT) {
+        underrun_count_.fetch_add((completed_after - packed_seq) - SCANOUT_SLOT_COUNT + 1, std::memory_order_relaxed);
+        packed_seq = completed_after - 1;
+        completed = completed_after;
+      } else {
+        ++packed_seq;
+      }
+      next_row_pair = static_cast<uint8_t>((next_row_pair + 1) % ROW_PAIRS);
     }
   }
 }

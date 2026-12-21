@@ -2,6 +2,7 @@
 #pragma once
 
 #include "hub75_p4/driver.h"
+#include "row_packer.h"
 
 #include <atomic>
 #include <cstddef>
@@ -41,14 +42,19 @@ class ParlioRing {
 
   void start();
   void stop();
+
+  // Remounts OE hold descriptors for a new brightness and resets completed_slots_. Caller must stop() first.
   bool remount_brightness(uint8_t brightness);
 
-  ScanoutSlot &slot(size_t index) { return slots_[index]; }
+  SlotWriteView slot_write_view(size_t index) const {
+    return {slots_[index].pixels_nc, slots_[index].pad_on_nc, slots_[index].pad_off_nc};
+  }
   uint32_t completed_slots() const { return completed_slots_.load(std::memory_order_acquire); }
 
  private:
   bool allocate_slots();
-  bool configure_parlio_and_gdma(const Config &config);
+  bool configure_gpio_and_parlio(const Config &config);
+  bool configure_gdma_ring();
   bool mount_ring(uint8_t brightness);
 
   static bool IRAM_ATTR on_gdma_tx_eof(gdma_channel_handle_t chan, gdma_event_data_t *event_data, void *user_data);

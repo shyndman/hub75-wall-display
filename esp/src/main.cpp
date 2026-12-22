@@ -116,9 +116,6 @@ alignas(esp32::ESP32InternalGPIOPin) static unsigned char esp32__esp32_esp32inte
 static esp32::ESP32InternalGPIOPin *const esp32_esp32internalgpiopin_id = reinterpret_cast<esp32::ESP32InternalGPIOPin *>(esp32__esp32_esp32internalgpiopin_id__pstorage);
 alignas(template_::TemplateNumber) static unsigned char template__matrix_brightness__pstorage[sizeof(template_::TemplateNumber)];
 static template_::TemplateNumber *const matrix_brightness = reinterpret_cast<template_::TemplateNumber *>(template__matrix_brightness__pstorage);
-static void esphome__automation_id_3__fn();
-alignas(interval::IntervalCallback<esphome__automation_id_3__fn>) static unsigned char interval__interval_intervalcallback_id__pstorage[sizeof(interval::IntervalCallback<esphome__automation_id_3__fn>)];
-static interval::IntervalCallback<esphome__automation_id_3__fn> *const interval_intervalcallback_id = reinterpret_cast<interval::IntervalCallback<esphome__automation_id_3__fn> *>(interval__interval_intervalcallback_id__pstorage);
 alignas(Automation<float>) static unsigned char esphome__automation_id_2__pstorage[sizeof(Automation<float>)];
 static Automation<float> *const automation_id_2 = reinterpret_cast<Automation<float> *>(esphome__automation_id_2__pstorage);
 alignas(StatelessLambdaAction<float>) static unsigned char esphome__lambdaaction_id_3__pstorage[sizeof(StatelessLambdaAction<float>)];
@@ -251,7 +248,6 @@ static constexpr size_t ESPHOME_LOOPING_COMPONENT_COUNT = \
   (1 * HasLoopOverride<i2s_audio::I2SAudioMicrophone>::value) + \
   (1 * HasLoopOverride<gpio::GPIOSwitch>::value) + \
   (1 * HasLoopOverride<template_::TemplateNumber>::value) + \
-  (1 * HasLoopOverride<interval::IntervalCallback<esphome__automation_id_3__fn>>::value) + \
   (1 * HasLoopOverride<interval::IntervalCallback<esphome__automation_id_4__fn>>::value);
 namespace esphome {
 static Component *looping_components_storage[std::max<size_t>(ESPHOME_LOOPING_COMPONENT_COUNT, 1)];
@@ -270,9 +266,6 @@ static parlio_diag::ParlioDiag g_parlio_diag;
 static void esphome__automation_id__fn() {
   g_display_app.on_boot();
   g_parlio_diag.setup(display_app::MATRIX_PINS);
-}
-static void esphome__automation_id_3__fn() {
-  g_display_app.on_render_tick();
 }
 static void esphome__automation_id_4__fn() {
   g_parlio_diag.sample_and_log(g_display_app.underrun_count());
@@ -1438,8 +1431,6 @@ void setup() {
   //           office_matrix_diag::pulse_probe.sample(status);
   //         type_id: lambdaaction_id_5
   //     trigger_id: trigger_id_3
-  new(interval_intervalcallback_id) interval::IntervalCallback<esphome__automation_id_3__fn>();
-  App.register_component_(interval_intervalcallback_id, 31);
   // socket:
   //   implementation: bsd_sockets
   // md5:
@@ -1452,7 +1443,6 @@ void setup() {
     g_display_app.on_brightness_change(x);
   });
   automation_id_2->add_action(lambdaaction_id_3);
-  interval_intervalcallback_id->set_update_interval(33);
   new(interval_intervalcallback_id_2) interval::IntervalCallback<esphome__automation_id_4__fn>();
   App.register_component_(interval_intervalcallback_id_2, 31);
   interval_intervalcallback_id_2->set_update_interval(10000);

@@ -1,21 +1,20 @@
 // =============================================================================
-// display_app.h — Application-level HUB75 wall controller and test renderer
+// display_app.h — Application-level HUB75 wall controller and Scene server
 // =============================================================================
 //
-// Bridges the standalone ESPHome runtime in `esp/src/main.cpp` (boot sequence,
-// periodic render interval, and Home Assistant brightness slider) to the
-// double-buffered `hub75_p4::Driver`, isolating future network and image-
-// decoding frame producers from ESPHome's generated `main.cpp` boilerplate.
+// Bridges the standalone ESPHome runtime in `esp/src/main.cpp` (boot sequence
+// and Home Assistant brightness slider) to `hub75_p4::Driver` and the Core 0
+// `FrameServer` TCP listener that receives QOI frames from a Scene.
 //
 // Example (as wired in esp/src/main.cpp):
-//   g_display_app.on_boot();                  // Initialize 512x64 driver + first frame
+//   g_display_app.on_boot();                  // Initialize 512x64 driver + TCP server
 //   g_display_app.on_brightness_change(80.f); // Forward HA slider percentage (0..100)
-//   g_display_app.on_render_tick();           // Draw next frame and vsync-present
 // =============================================================================
 #pragma once
 
 #include <cstdint>
 
+#include "app/frame_server.h"
 #include "hub75_p4/driver.h"
 
 namespace display_app {
@@ -39,17 +38,13 @@ constexpr hub75_p4::Pins MATRIX_PINS{
     .clk = 47,
 };
 
-/// Owns the application's `hub75_p4::Driver` instance and handles boot bringup,
-/// periodic test-frame presentation, and Home Assistant brightness updates.
+/// Owns the application's `hub75_p4::Driver` and `FrameServer` instances and
+/// handles boot bringup and Home Assistant brightness updates.
 class DisplayApp {
  public:
-  /// Initializes `hub75_p4::Driver` with `MATRIX_PINS` at 32 MHz and presents
-  /// the initial 4-bar RGBW verification frame.
+  /// Initializes `hub75_p4::Driver` with `MATRIX_PINS` at 32 MHz, blanks the
+  /// wall, and starts the Core 0 TCP `FrameServer`.
   void on_boot();
-
-  /// Redraws the back Framebuffer and calls `present()`, logging frame presentation
-  /// latency, PARLIO TX readiness, and cumulative Underrun count.
-  void on_render_tick();
 
   /// Converts a 0..100% Home Assistant slider value to 0..255 and latches it on
   /// the driver for application at the next frame boundary.
@@ -60,13 +55,7 @@ class DisplayApp {
 
  private:
   hub75_p4::Driver driver_{};
-  uint32_t frame_index_{0};
-  uint32_t last_log_ms_{0};
-  uint32_t last_log_frame_{0};
-  uint32_t last_underruns_{0};
-  uint32_t u_draw_{0};
-  uint32_t u_present_{0};
-  uint32_t u_idle_{0};
+  FrameServer server_{driver_};
   bool initialized_{false};
 };
 

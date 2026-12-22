@@ -1,0 +1,7 @@
+# Streaming QOI-over-TCP lwIP tuning:
+# - 57,600 B window (40 * 1440 B MSS) absorbs in-flight bytes during present()'s 10-20 ms swap wait.
+# - 48-entry receive mailbox matches TCP_WND / MSS + headroom.
+# - Pin lwIP tcpip_thread to Core 0 so it never contends with Core 1 HUB75 scanout.
+CONFIG_LWIP_TCP_WND_DEFAULT=57600
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=48
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y

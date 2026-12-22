@@ -29,5 +29,5 @@ A scanout miss where AXI-GDMA laps Core 1 and re-emits or reads a **Scanout Slot
 _Avoid_: Stall, drop, slip
 
 **Scene**:
-A standalone visual program (such as `scene/fluid`) that generates 512×64 frames for the display.
-_Avoid_: Animation, shader, renderer
+A standalone visual program (such as `scene/fluid`) that generates 512×64 frames and streams them to the display.
+_Avoid_: Animation, shader, renderer, producer

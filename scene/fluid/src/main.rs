@@ -1,20 +1,22 @@
-//! Standalone 512×64 fluid Scene with QOI round-trip validation and benchmarking.
+//! Standalone 512×64 fluid Scene with QOI encoding, local preview, and TCP streaming.
 //!
-//! Runs the SIMD fluid solver at 30 fps (two 60 Hz steps per frame), encodes
-//! each RGB888 frame to QOI via `rapid-qoi` into a preallocated buffer, decodes
-//! it back, and either presents it in a bare 1:1 native window (`winit` +
-//! `softbuffer`) or benchmarks peak headless throughput with `--bench [frames]`.
+//! Runs the SIMD fluid solver at 30 fps (two 60 Hz steps per frame) and encodes
+//! each RGB888 frame to QOI via `rapid-qoi` into a preallocated framed buffer.
 //!
 //! Usage:
-//! - `cargo run --release` — 512×64 window at 30 fps (Esc or close to quit)
+//! - `cargo run --release` — 512×64 local preview window at 30 fps (Esc or close to quit)
+//! - `cargo run --release -- --target <host[:port]>` — stream headless to ESP over TCP
+//! - `cargo run --release -- --target <host[:port]> --preview` — stream + local window
 //! - `cargo run --release -- --bench [frames] [--seed <u64>]` — headless throughput run
 
+mod net;
 mod sim;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use net::{FRAME_HEADER_BYTES, FrameSender, parse_target_addr, write_frame_header};
 use rapid_qoi::{Colors, Qoi};
 use sim::{FluidSim, HEIGHT, RGB_LEN, STEPS_PER_FRAME, WIDTH};
 use softbuffer::{Context, Surface};
@@ -40,6 +42,8 @@ fn main() {
     let mut args = std::env::args().skip(1).peekable();
     let mut bench_frames = None;
     let mut seed = None;
+    let mut target = None;
+    let mut preview = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -61,8 +65,21 @@ fn main() {
                     .expect("--seed must be a valid u64");
                 seed = Some(val);
             }
+            "--target" => {
+                let raw = args
+                    .next()
+                    .expect("--target requires a <host[:port]> argument");
+                let normalized = parse_target_addr(&raw).unwrap_or_else(|e| panic!("{e}"));
+                target = Some(normalized);
+            }
+            "--preview" => {
+                preview = true;
+            }
             other => {
-                panic!("unknown argument: {other}\nusage: fluid [--bench [frames]] [--seed <u64>]")
+                panic!(
+                    "unknown argument: {other}\n\
+                     usage: fluid [--target <host[:port]>] [--preview] [--bench [frames]] [--seed <u64>]"
+                )
             }
         }
     }
@@ -73,8 +90,16 @@ fn main() {
     }
 
     let seed = seed.unwrap_or_else(|| fastrand::u64(..));
+    if !preview
+        && let Some(target_addr) = target
+    {
+        run_headless_stream(seed, target_addr);
+        return;
+    }
+
+    let sender = target.map(FrameSender::new);
     let event_loop = EventLoop::new().expect("create event loop");
-    let mut app = WindowApp::new(seed);
+    let mut app = WindowApp::new(seed, sender);
     event_loop.run_app(&mut app).expect("run event loop");
 }
 
@@ -86,7 +111,7 @@ fn run_bench(frames: usize, seed: u64) {
 
     let wall_start = Instant::now();
     for _ in 0..frames {
-        stats.record(&pipe.produce_frame());
+        stats.record(&pipe.produce_frame(true), Duration::ZERO);
     }
     let wall = wall_start.elapsed();
     let f = stats.frames as f64;
@@ -114,8 +139,48 @@ fn run_bench(frames: usize, seed: u64) {
     );
 }
 
+fn run_headless_stream(seed: u64, target: String) {
+    let mut pipe = FramePipeline::new(seed);
+    let mut sender = FrameSender::new(target);
+    let mut next_frame = Instant::now();
+    let mut stat_start = Instant::now();
+    let mut stats = StatsAccumulator::default();
+
+    loop {
+        if !sender.ensure_connected() {
+            let now = Instant::now();
+            if sender.next_retry() > now {
+                std::thread::sleep(sender.next_retry() - now);
+            }
+            next_frame = Instant::now();
+            stat_start = next_frame;
+            stats = StatsAccumulator::default();
+            continue;
+        }
+
+        let metrics = pipe.produce_frame(false);
+        let t_tx = Instant::now();
+        let sent = sender.send_frame(pipe.framed_bytes(metrics.qoi_bytes));
+        let tx = t_tx.elapsed();
+
+        if sent {
+            stats.record(&metrics, tx);
+            stats.maybe_log(&mut stat_start, false, true);
+        }
+
+        next_frame += FRAME_INTERVAL;
+        let now = Instant::now();
+        if next_frame > now {
+            std::thread::sleep(next_frame - now);
+        } else {
+            next_frame = now;
+        }
+    }
+}
+
 struct WindowApp {
     pipe: FramePipeline,
+    sender: Option<FrameSender>,
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     next_frame: Instant,
@@ -125,10 +190,11 @@ struct WindowApp {
 }
 
 impl WindowApp {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, sender: Option<FrameSender>) -> Self {
         let now = Instant::now();
         Self {
             pipe: FramePipeline::new(seed),
+            sender,
             window: None,
             surface: None,
             next_frame: now,
@@ -152,22 +218,17 @@ impl WindowApp {
     fn on_redraw(&mut self) {
         if self.frame_due {
             self.frame_due = false;
-            self.stats.record(&self.pipe.produce_frame());
-
-            let elapsed = self.stat_start.elapsed();
-            if elapsed >= Duration::from_secs(1) {
-                let f = self.stats.frames as f64;
-                println!(
-                    "{:.1} fps | sim={:.0} us | qoi_enc={:.0} us | qoi_dec={:.0} us | qoi={:.1} KB",
-                    f / elapsed.as_secs_f64(),
-                    self.stats.sim.as_secs_f64() * 1e6 / f,
-                    self.stats.qoi_enc.as_secs_f64() * 1e6 / f,
-                    self.stats.qoi_dec.as_secs_f64() * 1e6 / f,
-                    (self.stats.bytes_total as f64 / f) / 1024.0,
-                );
-                self.stat_start = Instant::now();
-                self.stats = StatsAccumulator::default();
-            }
+            let metrics = self.pipe.produce_frame(true);
+            let tx = if let Some(sender) = self.sender.as_mut() {
+                let t0 = Instant::now();
+                sender.send_frame(self.pipe.framed_bytes(metrics.qoi_bytes));
+                t0.elapsed()
+            } else {
+                Duration::ZERO
+            };
+            self.stats.record(&metrics, tx);
+            self.stats
+                .maybe_log(&mut self.stat_start, true, self.sender.is_some());
         }
         self.present_buffer();
     }
@@ -233,7 +294,7 @@ impl ApplicationHandler for WindowApp {
 struct FramePipeline {
     sim: FluidSim,
     rgb_in: Vec<u8>,
-    qoi_buf: Vec<u8>,
+    frame_buf: Vec<u8>,
     rgb_out: Vec<u8>,
 }
 
@@ -249,12 +310,12 @@ impl FramePipeline {
         Self {
             sim: FluidSim::new(seed),
             rgb_in: vec![0u8; RGB_LEN],
-            qoi_buf: vec![0u8; QOI_DESC.encoded_size_limit()],
+            frame_buf: vec![0u8; FRAME_HEADER_BYTES + QOI_DESC.encoded_size_limit()],
             rgb_out: vec![0u8; RGB_LEN],
         }
     }
 
-    fn produce_frame(&mut self) -> FrameMetrics {
+    fn produce_frame(&mut self, decode_rgb: bool) -> FrameMetrics {
         let t0 = Instant::now();
         for _ in 0..STEPS_PER_FRAME {
             self.sim.step();
@@ -263,20 +324,32 @@ impl FramePipeline {
         let t1 = Instant::now();
 
         let qoi_bytes = QOI_DESC
-            .encode(&self.rgb_in, &mut self.qoi_buf)
+            .encode(&self.rgb_in, &mut self.frame_buf[FRAME_HEADER_BYTES..])
             .expect("preallocated QOI buffer is large enough");
+        write_frame_header(&mut self.frame_buf, qoi_bytes);
         let t2 = Instant::now();
 
-        Qoi::decode(&self.qoi_buf[..qoi_bytes], &mut self.rgb_out)
+        let qoi_dec = if decode_rgb {
+            Qoi::decode(
+                &self.frame_buf[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + qoi_bytes],
+                &mut self.rgb_out,
+            )
             .expect("encoded QOI frame decodes cleanly");
-        let t3 = Instant::now();
+            t2.elapsed()
+        } else {
+            Duration::ZERO
+        };
 
         FrameMetrics {
             sim: t1 - t0,
             qoi_enc: t2 - t1,
-            qoi_dec: t3 - t2,
+            qoi_dec,
             qoi_bytes,
         }
+    }
+
+    fn framed_bytes(&self, qoi_bytes: usize) -> &[u8] {
+        &self.frame_buf[..FRAME_HEADER_BYTES + qoi_bytes]
     }
 }
 
@@ -285,6 +358,7 @@ struct StatsAccumulator {
     sim: Duration,
     qoi_enc: Duration,
     qoi_dec: Duration,
+    tx: Duration,
     bytes_total: usize,
     bytes_min: usize,
     bytes_max: usize,
@@ -297,6 +371,7 @@ impl Default for StatsAccumulator {
             sim: Duration::ZERO,
             qoi_enc: Duration::ZERO,
             qoi_dec: Duration::ZERO,
+            tx: Duration::ZERO,
             bytes_total: 0,
             bytes_min: usize::MAX,
             bytes_max: 0,
@@ -305,13 +380,37 @@ impl Default for StatsAccumulator {
 }
 
 impl StatsAccumulator {
-    fn record(&mut self, m: &FrameMetrics) {
+    fn record(&mut self, m: &FrameMetrics, tx: Duration) {
         self.frames += 1;
         self.sim += m.sim;
         self.qoi_enc += m.qoi_enc;
         self.qoi_dec += m.qoi_dec;
+        self.tx += tx;
         self.bytes_total += m.qoi_bytes;
         self.bytes_min = self.bytes_min.min(m.qoi_bytes);
         self.bytes_max = self.bytes_max.max(m.qoi_bytes);
+    }
+
+    fn maybe_log(&mut self, start: &mut Instant, show_dec: bool, show_tx: bool) {
+        let elapsed = start.elapsed();
+        if elapsed < Duration::from_secs(1) {
+            return;
+        }
+        let f = self.frames as f64;
+        print!(
+            "{:.1} fps | sim={:.0} us | qoi_enc={:.0} us",
+            f / elapsed.as_secs_f64(),
+            self.sim.as_secs_f64() * 1e6 / f,
+            self.qoi_enc.as_secs_f64() * 1e6 / f,
+        );
+        if show_dec {
+            print!(" | qoi_dec={:.0} us", self.qoi_dec.as_secs_f64() * 1e6 / f);
+        }
+        if show_tx {
+            print!(" | tx={:.0} us", self.tx.as_secs_f64() * 1e6 / f);
+        }
+        println!(" | qoi={:.1} KB", (self.bytes_total as f64 / f) / 1024.0);
+        *start = Instant::now();
+        *self = Self::default();
     }
 }

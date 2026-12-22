@@ -30,7 +30,7 @@ tasks:
       - CMAKE_BUILD_PARALLEL_LEVEL=8 idf.py build
 
   test:
-    desc: Compile and run host-side hub75_p4 row_packer unit tests
+    desc: Compile and run host-side unit tests
     cmds:
       - >-
         g++ -std=c++20 -O2 -Wall -Wextra -Werror
@@ -40,6 +40,14 @@ tasks:
         -Icomponents/hub75_p4/src
         -o /tmp/test_row_packer
       - /tmp/test_row_packer
+      - >-
+        g++ -std=c++20 -O2 -Wall -Wextra -Werror
+        src/app/qoi_stream.cpp
+        test/test_qoi_stream.cpp
+        -Isrc
+        -Icomponents/hub75_p4/include
+        -o /tmp/test_qoi_stream
+      - /tmp/test_qoi_stream
 
   ota:
     desc: Upload the built firmware binary over ESPHome OTA v2

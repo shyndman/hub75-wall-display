@@ -27,9 +27,18 @@ constexpr std::array<uint8_t, 4> FRAME_MAGIC{'M', 'T', 'X', '1'};
 /// Fixed TCP frame envelope size: 4-byte magic + 4-byte big-endian payload length.
 constexpr size_t FRAME_HEADER_BYTES = 8;
 
-/// Worst-case QOI payload size for 512x64 RGB888 (14B header + 4B/px + 8B end marker).
-constexpr uint32_t MAX_QOI_PAYLOAD_BYTES =
-    14U + static_cast<uint32_t>(hub75_p4::FRAMEBUFFER_PIXELS) * 4U + 8U;
+/// Size in bytes of the standard QOI file header (`qoif` + w + h + channels + colorspace).
+constexpr size_t QOI_HEADER_BYTES = 14;
+
+/// Size in bytes of the standard QOI end-of-stream marker (`00*7, 01`).
+constexpr size_t QOI_END_BYTES = 8;
+
+/// Worst-case encoded size of one QOI RGB pixel (`QOI_OP_RGB` tag + 3 channel bytes).
+constexpr size_t QOI_MAX_RGB_PIXEL_BYTES = 4;
+
+/// Worst-case QOI payload size for 512x64 RGB888 (header + 4B/px + end marker).
+constexpr uint32_t MAX_QOI_PAYLOAD_BYTES = static_cast<uint32_t>(
+    QOI_HEADER_BYTES + hub75_p4::FRAMEBUFFER_PIXELS * QOI_MAX_RGB_PIXEL_BYTES + QOI_END_BYTES);
 
 /// Validates an 8-byte TCP frame envelope (`MTX1` + big-endian length in
 /// `1..=MAX_QOI_PAYLOAD_BYTES`) and writes the decoded length to `payload_len`.
@@ -53,6 +62,7 @@ class QoiStreamDecoder {
   /// marker, or trailing bytes after the end marker.
   bool feed(const uint8_t *data, size_t len);
 
+  /// Returns true once all 32,768 pixels and the 8-byte end marker have been validated.
   bool is_done() const { return stage_ == Stage::Done; }
 
  private:
@@ -71,13 +81,11 @@ class QoiStreamDecoder {
     Error,
   };
 
-  static constexpr size_t QOI_HEADER_BYTES = 14;
-  static constexpr size_t QOI_END_BYTES = 8;
-
-  static uint8_t hash(Pixel px);
-  static size_t opcode_size(uint8_t tag);
+  bool take_pending(const uint8_t *&p, size_t &rem, size_t target);
   bool decode_op(const uint8_t *op);
   bool fail();
+  static uint8_t hash(Pixel px);
+  static size_t opcode_size(uint8_t tag);
 
   uint32_t *dst_{nullptr};
   size_t pixels_written_{0};

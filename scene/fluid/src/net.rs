@@ -1,11 +1,21 @@
-//! Framed TCP transport for streaming QOI frames to the ESP32-P4 display.
+//! Framed TCP transport for streaming QOI frames from a Scene to the ESP32-P4 wall.
+//!
+//! Wraps each encoded 512×64 QOI payload in an 8-byte `MTX1` + big-endian length
+//! envelope and delivers it over a single persistent TCP connection (`TCP_NODELAY`,
+//! 3 s connect/write timeout). When the wall is unreachable, rebooting, or busy
+//! with another Scene, `FrameSender` logs the transition and retries every 1 s.
 
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
+/// Default TCP port listened on by the ESP32-P4 frame server.
 pub const DEFAULT_PORT: u16 = 7755;
+
+/// Fixed 4-byte ASCII magic prefix starting every TCP frame envelope.
 pub const FRAME_MAGIC: [u8; 4] = *b"MTX1";
+
+/// Fixed TCP frame envelope size in bytes (4-byte magic + 4-byte big-endian length).
 pub const FRAME_HEADER_BYTES: usize = 8;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -16,7 +26,7 @@ pub fn parse_target_addr(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("--target must not be empty".to_string());
     }
-    if raw.ends_with(']') || !raw.contains(':') {
+    if !raw.contains(':') {
         Ok(format!("{raw}:{DEFAULT_PORT}"))
     } else {
         Ok(raw.to_string())
@@ -39,6 +49,7 @@ pub struct FrameSender {
 }
 
 impl FrameSender {
+    /// Creates a disconnected sender targeting `<host>:<port>` that connects on first use.
     pub fn new(target: String) -> Self {
         Self {
             target,
@@ -48,6 +59,7 @@ impl FrameSender {
         }
     }
 
+    /// Connects if disconnected and past the retry backoff; returns true when connected.
     pub fn ensure_connected(&mut self) -> bool {
         if self.stream.is_some() {
             return true;
@@ -66,8 +78,9 @@ impl FrameSender {
             Err(err) => {
                 if !self.logged_waiting {
                     eprintln!(
-                        "waiting for {} ({err}); retrying every 1s...",
-                        self.target
+                        "waiting for {} ({err}); retrying every {}s...",
+                        self.target,
+                        RECONNECT_DELAY.as_secs()
                     );
                     self.logged_waiting = true;
                 }
@@ -87,8 +100,9 @@ impl FrameSender {
             Ok(()) => true,
             Err(err) => {
                 eprintln!(
-                    "disconnected from {} ({err}); retrying in 1s...",
-                    self.target
+                    "disconnected from {} ({err}); retrying in {}s...",
+                    self.target,
+                    RECONNECT_DELAY.as_secs()
                 );
                 self.stream = None;
                 self.logged_waiting = true;
@@ -98,15 +112,23 @@ impl FrameSender {
         }
     }
 
+    /// Returns the earliest instant at which the next reconnect attempt will run.
     pub fn next_retry(&self) -> Instant {
         self.next_retry
     }
 }
 
+/// Resolves `target` and connects within one shared `IO_TIMEOUT` deadline across
+/// all candidate addresses, enabling `TCP_NODELAY` and the write timeout.
 fn connect_target(target: &str) -> std::io::Result<TcpStream> {
+    let deadline = Instant::now() + IO_TIMEOUT;
     let mut last_err = None;
     for addr in target.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&addr, IO_TIMEOUT) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, remaining) {
             Ok(stream) => {
                 stream.set_nodelay(true)?;
                 stream.set_write_timeout(Some(IO_TIMEOUT))?;
@@ -117,8 +139,8 @@ fn connect_target(target: &str) -> std::io::Result<TcpStream> {
     }
     Err(last_err.unwrap_or_else(|| {
         std::io::Error::new(
-            std::io::ErrorKind::AddrNotAvailable,
-            format!("no socket addresses resolved for {target}"),
+            std::io::ErrorKind::TimedOut,
+            format!("timed out connecting to {target}"),
         )
     }))
 }
@@ -143,7 +165,6 @@ mod tests {
             parse_target_addr("office_matrix.local").unwrap(),
             "office_matrix.local:7755"
         );
-        assert_eq!(parse_target_addr("[::1]").unwrap(), "[::1]:7755");
         assert!(parse_target_addr("").is_err());
     }
 

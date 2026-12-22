@@ -29,6 +29,7 @@ use winit::window::{Window, WindowId};
 
 const TARGET_FPS: u64 = 30;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / TARGET_FPS);
+const STAT_LOG_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_BENCH_FRAMES: usize = 600;
 const DEFAULT_BENCH_SEED: u64 = 0x5EED_F101_D000_0001;
 
@@ -38,7 +39,36 @@ const QOI_DESC: Qoi = Qoi {
     colors: Colors::Rgb,
 };
 
+struct CliArgs {
+    bench_frames: Option<usize>,
+    seed: Option<u64>,
+    target: Option<String>,
+    preview: bool,
+}
+
 fn main() {
+    let args = parse_args();
+
+    if let Some(frames) = args.bench_frames {
+        run_bench(frames, args.seed.unwrap_or(DEFAULT_BENCH_SEED));
+        return;
+    }
+
+    let seed = args.seed.unwrap_or_else(|| fastrand::u64(..));
+    if !args.preview
+        && let Some(target_addr) = args.target
+    {
+        run_headless_stream(seed, target_addr);
+        return;
+    }
+
+    let sender = args.target.map(FrameSender::new);
+    let event_loop = EventLoop::new().expect("create event loop");
+    let mut app = WindowApp::new(seed, sender);
+    event_loop.run_app(&mut app).expect("run event loop");
+}
+
+fn parse_args() -> CliArgs {
     let mut args = std::env::args().skip(1).peekable();
     let mut bench_frames = None;
     let mut seed = None;
@@ -84,23 +114,12 @@ fn main() {
         }
     }
 
-    if let Some(frames) = bench_frames {
-        run_bench(frames, seed.unwrap_or(DEFAULT_BENCH_SEED));
-        return;
+    CliArgs {
+        bench_frames,
+        seed,
+        target,
+        preview,
     }
-
-    let seed = seed.unwrap_or_else(|| fastrand::u64(..));
-    if !preview
-        && let Some(target_addr) = target
-    {
-        run_headless_stream(seed, target_addr);
-        return;
-    }
-
-    let sender = target.map(FrameSender::new);
-    let event_loop = EventLoop::new().expect("create event loop");
-    let mut app = WindowApp::new(seed, sender);
-    event_loop.run_app(&mut app).expect("run event loop");
 }
 
 fn run_bench(frames: usize, seed: u64) {
@@ -393,7 +412,7 @@ impl StatsAccumulator {
 
     fn maybe_log(&mut self, start: &mut Instant, show_dec: bool, show_tx: bool) {
         let elapsed = start.elapsed();
-        if elapsed < Duration::from_secs(1) {
+        if elapsed < STAT_LOG_INTERVAL {
             return;
         }
         let f = self.frames as f64;

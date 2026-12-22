@@ -20,6 +20,7 @@ namespace display_app {
 /// Core 0 TCP frame receiver feeding a single `hub75_p4::Driver`.
 class FrameServer {
  public:
+  /// Constructs a server bound to `driver` without starting its background task yet.
   explicit FrameServer(hub75_p4::Driver &driver);
 
   /// Spawns the Core 0 server task listening on `port`.
@@ -27,8 +28,8 @@ class FrameServer {
 
  private:
   void server_loop();
-  int open_listener() const;
   void serve_client(int client_fd);
+  int open_listener() const;
 
   static constexpr size_t RX_CHUNK_BYTES = 4096;
 

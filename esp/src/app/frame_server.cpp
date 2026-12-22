@@ -38,30 +38,18 @@ constexpr int KEEPALIVE_COUNT = 2;
 constexpr int64_t STATUS_LOG_INTERVAL_US = 10'000'000;
 constexpr uint32_t LISTEN_RETRY_DELAY_MS = 500;
 
-bool recv_exact(int fd, uint8_t *buf, size_t len, int &out_errno) {
-  size_t got = 0;
-  while (got < len) {
-    const ssize_t n = lwip_recv(fd, buf + got, len - got, 0);
-    if (n > 0) {
-      got += static_cast<size_t>(n);
-      continue;
-    }
-    out_errno = (n == 0) ? 0 : errno;
-    return false;
-  }
-  return true;
-}
+struct FrameStats {
+  int64_t window_start_us{esp_timer_get_time()};
+  uint32_t frames{0};
+  uint64_t bytes{0};
+  int64_t rx_dec_us{0};
+  int64_t present_us{0};
 
-void configure_client_socket(int fd) {
-  const timeval rcv_timeout{.tv_sec = RECV_TIMEOUT_SEC, .tv_usec = 0};
-  lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
+  void record_and_maybe_log(uint32_t payload_len, int64_t rx_us, int64_t pres_us, int64_t now_us, uint32_t underruns);
+};
 
-  const int one = 1;
-  lwip_setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
-  lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &KEEPALIVE_IDLE_SEC, sizeof(KEEPALIVE_IDLE_SEC));
-  lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &KEEPALIVE_INTERVAL_SEC, sizeof(KEEPALIVE_INTERVAL_SEC));
-  lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &KEEPALIVE_COUNT, sizeof(KEEPALIVE_COUNT));
-}
+bool recv_exact(int fd, uint8_t *buf, size_t len, int &out_errno);
+void configure_client_socket(int fd);
 
 }  // namespace
 
@@ -74,34 +62,6 @@ void FrameServer::start(uint16_t port) {
                               SERVER_CORE) != pdPASS) {
     ESP_LOGE(TAG, "Failed to spawn Core 0 frame_server task");
   }
-}
-
-int FrameServer::open_listener() const {
-  const int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
-  if (fd < 0) {
-    ESP_LOGE(TAG, "socket() failed (errno=%d)", errno);
-    return -1;
-  }
-
-  const int reuse = 1;
-  lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(port_);
-  addr.sin_addr.s_addr = htonl(INADDR_ANY);
-
-  if (lwip_bind(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0) {
-    ESP_LOGE(TAG, "bind(:%" PRIu16 ") failed (errno=%d)", port_, errno);
-    lwip_close(fd);
-    return -1;
-  }
-  if (lwip_listen(fd, 1) != 0) {
-    ESP_LOGE(TAG, "listen(:%" PRIu16 ") failed (errno=%d)", port_, errno);
-    lwip_close(fd);
-    return -1;
-  }
-  return fd;
 }
 
 void FrameServer::server_loop() {
@@ -141,13 +101,9 @@ void FrameServer::server_loop() {
 }
 
 void FrameServer::serve_client(int client_fd) {
-  int64_t stat_start_us = esp_timer_get_time();
-  uint32_t stat_frames = 0;
-  uint64_t stat_bytes = 0;
-  int64_t stat_rx_dec_us = 0;
-  int64_t stat_present_us = 0;
-
+  FrameStats stats{};
   uint8_t hdr[FRAME_HEADER_BYTES]{};
+
   while (true) {
     int err = 0;
     if (!recv_exact(client_fd, hdr, sizeof(hdr), err)) {
@@ -189,30 +145,95 @@ void FrameServer::serve_client(int client_fd) {
     const int64_t t_present_start = esp_timer_get_time();
     driver_.present();
     const int64_t t_done = esp_timer_get_time();
-
-    ++stat_frames;
-    stat_bytes += payload_len;
-    stat_rx_dec_us += (t_present_start - t_rx_start);
-    stat_present_us += (t_done - t_present_start);
-
-    const int64_t elapsed_us = t_done - stat_start_us;
-    if (elapsed_us >= STATUS_LOG_INTERVAL_US) {
-      const float fps = static_cast<float>(stat_frames) * 1e6f / static_cast<float>(elapsed_us);
-      const float avg_kb = static_cast<float>(stat_bytes) / (static_cast<float>(stat_frames) * 1024.0f);
-      const float avg_rx_ms = static_cast<float>(stat_rx_dec_us) / (static_cast<float>(stat_frames) * 1000.0f);
-      const float avg_pres_ms = static_cast<float>(stat_present_us) / (static_cast<float>(stat_frames) * 1000.0f);
-      ESP_LOGI(TAG,
-               "%.1f fps | qoi=%.1f KB | rx+dec=%.2f ms | present=%.2f ms | underruns=%" PRIu32
-               " | free_sram=%zu B",
-               fps, avg_kb, avg_rx_ms, avg_pres_ms, driver_.underrun_count(),
-               heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-      stat_start_us = t_done;
-      stat_frames = 0;
-      stat_bytes = 0;
-      stat_rx_dec_us = 0;
-      stat_present_us = 0;
-    }
+    stats.record_and_maybe_log(payload_len, t_present_start - t_rx_start, t_done - t_present_start, t_done,
+                               driver_.underrun_count());
   }
 }
+
+int FrameServer::open_listener() const {
+  const int fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+  if (fd < 0) {
+    ESP_LOGE(TAG, "socket() failed (errno=%d)", errno);
+    return -1;
+  }
+
+  const int reuse = 1;
+  lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port_);
+  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+
+  if (lwip_bind(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0) {
+    ESP_LOGE(TAG, "bind(:%" PRIu16 ") failed (errno=%d)", port_, errno);
+    lwip_close(fd);
+    return -1;
+  }
+  if (lwip_listen(fd, 1) != 0) {
+    ESP_LOGE(TAG, "listen(:%" PRIu16 ") failed (errno=%d)", port_, errno);
+    lwip_close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+namespace {
+
+void FrameStats::record_and_maybe_log(uint32_t payload_len, int64_t rx_us, int64_t pres_us, int64_t now_us,
+                                      uint32_t underruns) {
+  ++frames;
+  bytes += payload_len;
+  rx_dec_us += rx_us;
+  present_us += pres_us;
+
+  const int64_t elapsed_us = now_us - window_start_us;
+  if (elapsed_us < STATUS_LOG_INTERVAL_US) {
+    return;
+  }
+
+  const float f = static_cast<float>(frames);
+  const float fps = f * 1e6f / static_cast<float>(elapsed_us);
+  const float avg_kb = static_cast<float>(bytes) / (f * 1024.0f);
+  const float avg_rx_ms = static_cast<float>(rx_dec_us) / (f * 1000.0f);
+  const float avg_pres_ms = static_cast<float>(present_us) / (f * 1000.0f);
+  ESP_LOGI(TAG, "%.1f fps | qoi=%.1f KB | rx+dec=%.2f ms | present=%.2f ms | underruns=%" PRIu32 " | free_sram=%zu B",
+           fps, avg_kb, avg_rx_ms, avg_pres_ms, underruns, heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+
+  window_start_us = now_us;
+  frames = 0;
+  bytes = 0;
+  rx_dec_us = 0;
+  present_us = 0;
+}
+
+/// Loops `lwip_recv()` until `len` bytes have been read; on EOF sets `out_errno`
+/// to 0, on socket error/timeout sets it to `errno`, and returns false.
+bool recv_exact(int fd, uint8_t *buf, size_t len, int &out_errno) {
+  size_t got = 0;
+  while (got < len) {
+    const ssize_t n = lwip_recv(fd, buf + got, len - got, 0);
+    if (n > 0) {
+      got += static_cast<size_t>(n);
+      continue;
+    }
+    out_errno = (n == 0) ? 0 : errno;
+    return false;
+  }
+  return true;
+}
+
+void configure_client_socket(int fd) {
+  const timeval rcv_timeout{.tv_sec = RECV_TIMEOUT_SEC, .tv_usec = 0};
+  lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
+
+  const int one = 1;
+  lwip_setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+  lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &KEEPALIVE_IDLE_SEC, sizeof(KEEPALIVE_IDLE_SEC));
+  lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &KEEPALIVE_INTERVAL_SEC, sizeof(KEEPALIVE_INTERVAL_SEC));
+  lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &KEEPALIVE_COUNT, sizeof(KEEPALIVE_COUNT));
+}
+
+}  // namespace
 
 }  // namespace display_app

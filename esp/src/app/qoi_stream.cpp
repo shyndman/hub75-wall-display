@@ -23,13 +23,17 @@ constexpr uint8_t QOI_OP_RUN = 0xC0U;
 constexpr uint8_t QOI_OP_RGB = 0xFEU;
 constexpr uint8_t QOI_OP_RGBA = 0xFFU;
 
-constexpr std::array<uint8_t, 4> QOI_MAGIC{'q', 'o', 'i', 'f'};
-constexpr std::array<uint8_t, 8> QOI_END_MARKER{0, 0, 0, 0, 0, 0, 0, 1};
+constexpr size_t QOI_OFFSET_WIDTH = 4;
+constexpr size_t QOI_OFFSET_HEIGHT = 8;
+constexpr size_t QOI_OFFSET_CHANNELS = 12;
+constexpr size_t QOI_OFFSET_COLORSPACE = 13;
+constexpr uint8_t QOI_CHANNELS_RGB = 3;
+constexpr uint8_t QOI_MAX_COLORSPACE = 1;
 
-uint32_t read_be32(const uint8_t *p) {
-  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-         (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
-}
+constexpr std::array<uint8_t, 4> QOI_MAGIC{'q', 'o', 'i', 'f'};
+constexpr std::array<uint8_t, QOI_END_BYTES> QOI_END_MARKER{0, 0, 0, 0, 0, 0, 0, 1};
+
+uint32_t read_be32(const uint8_t *p);
 
 }  // namespace
 
@@ -37,7 +41,7 @@ bool parse_frame_header(const uint8_t hdr[FRAME_HEADER_BYTES], uint32_t &payload
   if (std::memcmp(hdr, FRAME_MAGIC.data(), FRAME_MAGIC.size()) != 0) {
     return false;
   }
-  const uint32_t len = read_be32(hdr + 4);
+  const uint32_t len = read_be32(hdr + FRAME_MAGIC.size());
   if (len == 0 || len > MAX_QOI_PAYLOAD_BYTES) {
     return false;
   }
@@ -54,25 +58,94 @@ void QoiStreamDecoder::reset(uint32_t *dst) {
   pending_len_ = 0;
 }
 
-uint8_t QoiStreamDecoder::hash(Pixel px) {
-  return static_cast<uint8_t>((px.r * 3U + px.g * 5U + px.b * 7U + px.a * 11U) & 63U);
-}
-
-size_t QoiStreamDecoder::opcode_size(uint8_t tag) {
-  if (tag == QOI_OP_RGB) {
-    return 4;
+bool QoiStreamDecoder::feed(const uint8_t *data, size_t len) {
+  if (stage_ == Stage::Error) {
+    return false;
   }
-  if (tag == QOI_OP_RGBA) {
-    return 5;
+  if (len == 0) {
+    return true;
   }
-  return ((tag & QOI_OP_MASK) == QOI_OP_LUMA) ? 2 : 1;
+  if (stage_ == Stage::Done) {
+    return fail();
+  }
+
+  const uint8_t *p = data;
+  size_t rem = len;
+
+  if (stage_ == Stage::Header) {
+    if (!take_pending(p, rem, QOI_HEADER_BYTES)) {
+      return true;
+    }
+    const bool valid = std::memcmp(pending_.data(), QOI_MAGIC.data(), QOI_MAGIC.size()) == 0 &&
+                       read_be32(pending_.data() + QOI_OFFSET_WIDTH) == hub75_p4::WIDTH &&
+                       read_be32(pending_.data() + QOI_OFFSET_HEIGHT) == hub75_p4::HEIGHT &&
+                       pending_[QOI_OFFSET_CHANNELS] == QOI_CHANNELS_RGB &&
+                       pending_[QOI_OFFSET_COLORSPACE] <= QOI_MAX_COLORSPACE;
+    if (!valid) {
+      return fail();
+    }
+    stage_ = Stage::Pixels;
+  }
+
+  if (stage_ == Stage::Pixels) {
+    if (pending_len_ > 0 && rem > 0) {
+      if (!take_pending(p, rem, opcode_size(pending_[0]))) {
+        return true;
+      }
+      if (!decode_op(pending_.data())) {
+        return fail();
+      }
+    }
+
+    while (pixels_written_ < hub75_p4::FRAMEBUFFER_PIXELS && rem > 0) {
+      const size_t need = opcode_size(p[0]);
+      if (rem < need) {
+        std::memcpy(pending_.data(), p, rem);
+        pending_len_ = rem;
+        return true;
+      }
+      if (!decode_op(p)) {
+        return fail();
+      }
+      p += need;
+      rem -= need;
+    }
+
+    if (pixels_written_ == hub75_p4::FRAMEBUFFER_PIXELS) {
+      stage_ = Stage::EndMarker;
+    }
+  }
+
+  if (stage_ == Stage::EndMarker && rem > 0) {
+    if (!take_pending(p, rem, QOI_END_BYTES)) {
+      return true;
+    }
+    if (std::memcmp(pending_.data(), QOI_END_MARKER.data(), QOI_END_BYTES) != 0 || rem > 0) {
+      return fail();
+    }
+    stage_ = Stage::Done;
+  }
+
+  return true;
 }
 
-bool QoiStreamDecoder::fail() {
-  stage_ = Stage::Error;
-  return false;
+/// Appends bytes from `[p, p + rem)` into `pending_` until `target` bytes are
+/// buffered; resets `pending_len_` and returns true once complete.
+bool QoiStreamDecoder::take_pending(const uint8_t *&p, size_t &rem, size_t target) {
+  const size_t take = std::min(rem, target - pending_len_);
+  std::memcpy(pending_.data() + pending_len_, p, take);
+  pending_len_ += take;
+  p += take;
+  rem -= take;
+  if (pending_len_ < target) {
+    return false;
+  }
+  pending_len_ = 0;
+  return true;
 }
 
+/// Decodes one complete QOI opcode (1-5 bytes) at `op`, updating `prev_`,
+/// `index_`, and `dst_`; returns false only if a `QOI_OP_RUN` overflows the Framebuffer.
 bool QoiStreamDecoder::decode_op(const uint8_t *op) {
   const uint8_t b0 = op[0];
   if (b0 == QOI_OP_RGB) {
@@ -125,92 +198,32 @@ bool QoiStreamDecoder::decode_op(const uint8_t *op) {
   return true;
 }
 
-bool QoiStreamDecoder::feed(const uint8_t *data, size_t len) {
-  if (stage_ == Stage::Error) {
-    return false;
-  }
-  if (len == 0) {
-    return true;
-  }
-  if (stage_ == Stage::Done) {
-    return fail();
-  }
-
-  const uint8_t *p = data;
-  size_t rem = len;
-
-  if (stage_ == Stage::Header) {
-    const size_t take = std::min(rem, QOI_HEADER_BYTES - pending_len_);
-    std::memcpy(pending_.data() + pending_len_, p, take);
-    pending_len_ += take;
-    p += take;
-    rem -= take;
-    if (pending_len_ < QOI_HEADER_BYTES) {
-      return true;
-    }
-    const bool valid = std::memcmp(pending_.data(), QOI_MAGIC.data(), QOI_MAGIC.size()) == 0 &&
-                       read_be32(pending_.data() + 4) == hub75_p4::WIDTH &&
-                       read_be32(pending_.data() + 8) == hub75_p4::HEIGHT && pending_[12] == 3 && pending_[13] <= 1;
-    if (!valid) {
-      return fail();
-    }
-    pending_len_ = 0;
-    stage_ = Stage::Pixels;
-  }
-
-  if (stage_ == Stage::Pixels) {
-    if (pending_len_ > 0 && rem > 0) {
-      const size_t need = opcode_size(pending_[0]);
-      const size_t take = std::min(rem, need - pending_len_);
-      std::memcpy(pending_.data() + pending_len_, p, take);
-      pending_len_ += take;
-      p += take;
-      rem -= take;
-      if (pending_len_ < need) {
-        return true;
-      }
-      pending_len_ = 0;
-      if (!decode_op(pending_.data())) {
-        return fail();
-      }
-    }
-
-    while (pixels_written_ < hub75_p4::FRAMEBUFFER_PIXELS && rem > 0) {
-      const size_t need = opcode_size(p[0]);
-      if (rem < need) {
-        std::memcpy(pending_.data(), p, rem);
-        pending_len_ = rem;
-        return true;
-      }
-      if (!decode_op(p)) {
-        return fail();
-      }
-      p += need;
-      rem -= need;
-    }
-
-    if (pixels_written_ == hub75_p4::FRAMEBUFFER_PIXELS) {
-      stage_ = Stage::EndMarker;
-    }
-  }
-
-  if (stage_ == Stage::EndMarker && rem > 0) {
-    const size_t take = std::min(rem, QOI_END_BYTES - pending_len_);
-    std::memcpy(pending_.data() + pending_len_, p, take);
-    pending_len_ += take;
-    p += take;
-    rem -= take;
-    if (pending_len_ < QOI_END_BYTES) {
-      return true;
-    }
-    if (std::memcmp(pending_.data(), QOI_END_MARKER.data(), QOI_END_BYTES) != 0 || rem > 0) {
-      return fail();
-    }
-    pending_len_ = 0;
-    stage_ = Stage::Done;
-  }
-
-  return true;
+bool QoiStreamDecoder::fail() {
+  stage_ = Stage::Error;
+  return false;
 }
+
+uint8_t QoiStreamDecoder::hash(Pixel px) {
+  return static_cast<uint8_t>((px.r * 3U + px.g * 5U + px.b * 7U + px.a * 11U) & 63U);
+}
+
+size_t QoiStreamDecoder::opcode_size(uint8_t tag) {
+  if (tag == QOI_OP_RGB) {
+    return 4;
+  }
+  if (tag == QOI_OP_RGBA) {
+    return 5;
+  }
+  return ((tag & QOI_OP_MASK) == QOI_OP_LUMA) ? 2 : 1;
+}
+
+namespace {
+
+uint32_t read_be32(const uint8_t *p) {
+  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+         (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+}  // namespace
 
 }  // namespace display_app

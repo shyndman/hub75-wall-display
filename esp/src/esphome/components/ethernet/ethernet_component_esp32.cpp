@@ -185,6 +185,39 @@ void EthernetComponent::loop() {
           // Restarting DHCP without a link only empties lwIP's DNS servers (espressif/esp-idf#19082);
           // the DHCP client already running resumes when the link comes up.
           ESP_LOGD(TAG, "Connecting failed: no link");
+          {
+            auto read_reg = [&](uint32_t reg) -> int32_t {
+              uint32_t val = 0;
+              esp_eth_phy_reg_rw_data_t rw = {.reg_addr = reg, .reg_value_p = &val};
+              return esp_eth_ioctl(this->eth_handle_, ETH_CMD_READ_PHY_REG, &rw) == ESP_OK
+                         ? static_cast<int32_t>(val)
+                         : -1;
+            };
+            const int32_t bmcr = read_reg(0x00);
+            (void) read_reg(0x01);  // Clear latched-low BMSR link status
+            const int32_t bmsr = read_reg(0x01);
+            const int32_t id1 = read_reg(0x02);
+            const int32_t id2 = read_reg(0x03);
+            const int32_t anar = read_reg(0x04);
+            const int32_t anlpar = read_reg(0x05);
+            const int32_t pcr = read_reg(0x14);
+            uint32_t p16 = 16;
+            esp_eth_phy_reg_rw_data_t rw_p16 = {.reg_addr = 0x14, .reg_value_p = &p16};
+            (void) esp_eth_ioctl(this->eth_handle_, ETH_CMD_WRITE_PHY_REG, &rw_p16);
+            const int32_t p16_r16 = read_reg(0x10);
+            const int32_t p16_isr = read_reg(0x11);
+            const int32_t cssr = read_reg(0x1E);
+            const int rst_lvl =
+                this->power_pin_ >= 0 ? gpio_get_level(static_cast<gpio_num_t>(this->power_pin_)) : -1;
+            ESP_LOGI(TAG,
+                     "[DEBUG-eth] rst_gpio%d=%d id=%04" PRIx32 ":%04" PRIx32 " BMCR=0x%04" PRIx32 " BMSR=0x%04" PRIx32
+                     " ANAR=0x%04" PRIx32 " ANLPAR=0x%04" PRIx32 " PCR=0x%04" PRIx32 " P16_10=0x%04" PRIx32
+                     " ISR=0x%04" PRIx32 " CSSR=0x%04" PRIx32,
+                     this->power_pin_, rst_lvl, static_cast<uint32_t>(id1), static_cast<uint32_t>(id2),
+                     static_cast<uint32_t>(bmcr), static_cast<uint32_t>(bmsr), static_cast<uint32_t>(anar),
+                     static_cast<uint32_t>(anlpar), static_cast<uint32_t>(pcr), static_cast<uint32_t>(p16_r16),
+                     static_cast<uint32_t>(p16_isr), static_cast<uint32_t>(cssr));
+          }
           this->connect_begin_ = now;
         }
       }

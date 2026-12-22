@@ -27,3 +27,7 @@ _Avoid_: Duty cycle, padding window, hold window
 **Underrun**:
 A scanout miss where AXI-GDMA laps Core 1 and re-emits or reads a **Scanout Slot** before Core 1 finishes packing the next **Row-Pair** into it.
 _Avoid_: Stall, drop, slip
+
+**Scene**:
+A standalone visual program (such as `scene/fluid`) that generates 512×64 frames for the display.
+_Avoid_: Animation, shader, renderer

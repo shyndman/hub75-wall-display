@@ -1,0 +1,15 @@
+[package]
+name = "fluid"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fastrand = "2.5"
+rapid-qoi = "0.6"
+softbuffer = "0.4"
+wide = "1.8"
+winit = "0.30"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

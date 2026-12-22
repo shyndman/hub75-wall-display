@@ -1,0 +1,8 @@
+default_install_hook_types = ["pre-commit", "commit-msg"]
+
+[[repos]]
+repo = "https://github.com/benner/commit-guard"
+rev = "v0.24.2"
+hooks = [
+  { id = "commit-guard", stages = ["commit-msg"] }
+]

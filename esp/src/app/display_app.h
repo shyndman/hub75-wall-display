@@ -60,6 +60,13 @@ class DisplayApp {
 
  private:
   hub75_p4::Driver driver_{};
+  uint32_t frame_index_{0};
+  uint32_t last_log_ms_{0};
+  uint32_t last_log_frame_{0};
+  uint32_t last_underruns_{0};
+  uint32_t u_draw_{0};
+  uint32_t u_present_{0};
+  uint32_t u_idle_{0};
   bool initialized_{false};
 };
 

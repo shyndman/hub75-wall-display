@@ -93,12 +93,36 @@ void test_pack_row_pair_180_rotation_and_bits() {
   }
 }
 
+void test_pack_row_pair_split_halves() {
+  std::vector<uint32_t> upper_fb(FRAMEBUFFER_PIXELS, 0);
+  std::vector<uint32_t> lower_fb(FRAMEBUFFER_PIXELS, 0);
+  std::vector<uint16_t> pixels(BIT_DEPTH * WIDTH, 0);
+  std::vector<uint16_t> pad_on(PAD_CHUNK_WORDS, 0);
+  std::vector<uint16_t> pad_off(PAD_CHUNK_WORDS, 0);
+  const SlotWriteView dst{pixels.data(), pad_on.data(), pad_off.data()};
+
+  // Put Red on upper row 5 of upper_fb and Green on lower row 37 (5 + 32) of lower_fb,
+  // plus distinct distractors on the opposite halves to verify each half reads its own buffer.
+  upper_fb[5 * WIDTH + 10] = pack_rgb(255, 0, 0);
+  upper_fb[37 * WIDTH + 10] = pack_rgb(0, 0, 255);
+  lower_fb[5 * WIDTH + 10] = pack_rgb(0, 0, 255);
+  lower_fb[37 * WIDTH + 10] = pack_rgb(0, 255, 0);
+
+  pack_row_pair(upper_fb.data(), lower_fb.data(), 5, dst);
+  const uint16_t addr5 = static_cast<uint16_t>(5U << ADDR_SHIFT);
+  for (size_t bit_plane = 0; bit_plane < BIT_DEPTH; ++bit_plane) {
+    const uint16_t *bit_plane_words = pixels.data() + bit_plane * WIDTH;
+    assert(bit_plane_words[10] == static_cast<uint16_t>(BIT_CLK_GATE | BIT_OE | addr5 | BIT_R1 | BIT_G2));
+  }
+}
+
 }  // namespace
 
 int main() {
   test_cie1931_lut();
   test_oe_windows();
   test_pack_row_pair_180_rotation_and_bits();
+  test_pack_row_pair_split_halves();
   std::puts("row_packer tests passed");
   return 0;
 }

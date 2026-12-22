@@ -134,7 +134,8 @@ OeWindow compute_oe_window(uint8_t bit_plane, uint8_t brightness) {
   return {start_display, end_display - start_display, padding_words - end_display};
 }
 
-void HUB75_IRAM_ATTR pack_row_pair(const uint32_t *framebuffer, uint8_t row_pair, const SlotWriteView &dst) {
+void HUB75_IRAM_ATTR pack_row_pair(const uint32_t *upper_framebuffer, const uint32_t *lower_framebuffer,
+                                   uint8_t row_pair, const SlotWriteView &dst) {
   static_assert((PAD_CHUNK_WORDS & 1U) == 0, "PAD_CHUNK_WORDS must be even for 32-bit fills");
   const uint16_t row_addr = static_cast<uint16_t>(row_pair & ADDR_MASK) << ADDR_SHIFT;
   const uint16_t pixel_base = BIT_CLK_GATE | BIT_OE | row_addr;
@@ -155,8 +156,8 @@ void HUB75_IRAM_ATTR pack_row_pair(const uint32_t *framebuffer, uint8_t row_pair
   //   (right-most) panel, so logical (x, y) maps 1:1 with zero rotation:
   //   physical upper half (R1/G1/B1, dma_y = row_pair)      -> logical y = row_pair
   //   physical lower half (R2/G2/B2, dma_y = row_pair + 32) -> logical y = row_pair + 32
-  const uint32_t *upper_scanline = framebuffer + static_cast<size_t>(row_pair) * WIDTH;
-  const uint32_t *lower_scanline = framebuffer + static_cast<size_t>(row_pair + ROW_PAIRS) * WIDTH;
+  const uint32_t *upper_scanline = upper_framebuffer + static_cast<size_t>(row_pair) * WIDTH;
+  const uint32_t *lower_scanline = lower_framebuffer + static_cast<size_t>(row_pair + ROW_PAIRS) * WIDTH;
   const uint32_t pair_base = static_cast<uint32_t>(pixel_base) | (static_cast<uint32_t>(pixel_base) << 16);
 
   static_assert((WIDTH & 1U) == 0, "WIDTH must be even for 32-bit pixel-pair writes");

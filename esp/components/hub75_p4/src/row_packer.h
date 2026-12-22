@@ -104,11 +104,18 @@ size_t bcm_padding_words(uint8_t bit_plane);
 /// before the next Bit Plane's data shifts in.
 OeWindow compute_oe_window(uint8_t bit_plane, uint8_t brightness);
 
-/// Packs one 180°-rotated 512x64 Row-Pair (`row_pair` in 0..31) from a logical
-/// RGBX8888 `framebuffer` into `dst` (8 Bit Planes + row-addressed `pad_on`/`pad_off`).
+/// Packs one 512x64 Row-Pair (`row_pair` in 0..31) from separate upper (`y = row_pair`) and
+/// lower (`y = row_pair + 32`) RGBX8888 framebuffers into `dst` (8 Bit Planes + row-addressed
+/// `pad_on`/`pad_off`). Passing distinct buffers lets Core 1 defer the lower half by one refresh.
+void pack_row_pair(const uint32_t *upper_framebuffer, const uint32_t *lower_framebuffer, uint8_t row_pair,
+                   const SlotWriteView &dst);
+
+/// Convenience overload packing both halves from the same logical `framebuffer`.
 ///
 /// Example:
 ///   hub75_p4::pack_row_pair(front_fb, row_pair, ring.slot_write_view(slot_idx));
-void pack_row_pair(const uint32_t *framebuffer, uint8_t row_pair, const SlotWriteView &dst);
+inline void pack_row_pair(const uint32_t *framebuffer, uint8_t row_pair, const SlotWriteView &dst) {
+  pack_row_pair(framebuffer, framebuffer, row_pair, dst);
+}
 
 }  // namespace hub75_p4

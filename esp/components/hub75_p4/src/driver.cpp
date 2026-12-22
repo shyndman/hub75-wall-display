@@ -199,6 +199,7 @@ void Driver::scanout_loop() {
   uint32_t packed_seq = 0;
   uint8_t next_row_pair = static_cast<uint8_t>(SCANOUT_SLOT_COUNT % ROW_PAIRS);
   bool brightness_remount_armed = false;
+  bool defer_lower_half = false;
 
   while (!stop_requested_.load(std::memory_order_acquire)) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -222,21 +223,28 @@ void Driver::scanout_loop() {
       }
 
       if (next_row_pair == 0) {
-        if (swap_pending_.load(std::memory_order_acquire)) {
-          std::swap(front_idx_, back_idx_);
-          swap_pending_.store(false, std::memory_order_release);
+        if (defer_lower_half) {
+          defer_lower_half = false;
           if (TaskHandle_t presenter = presenter_task_.exchange(nullptr, std::memory_order_acq_rel)) {
             xTaskNotifyGive(presenter);
           }
+        } else if (swap_pending_.load(std::memory_order_acquire)) {
+          std::swap(front_idx_, back_idx_);
+          swap_pending_.store(false, std::memory_order_release);
+          defer_lower_half = true;
         }
-        brightness_remount_armed = (target_brightness_.load(std::memory_order_acquire) != applied_brightness_);
+        brightness_remount_armed =
+            !defer_lower_half && (target_brightness_.load(std::memory_order_acquire) != applied_brightness_);
       }
 
       const size_t slot_idx = packed_seq % SCANOUT_SLOT_COUNT;
-      pack_row_pair(framebuffers_[front_idx_], next_row_pair, ring_->slot_write_view(slot_idx));
+      const uint32_t *upper_fb = framebuffers_[front_idx_];
+      const uint32_t *lower_fb = defer_lower_half ? framebuffers_[back_idx_] : upper_fb;
+      pack_row_pair(upper_fb, lower_fb, next_row_pair, ring_->slot_write_view(slot_idx));
       ring_->flush_slot(slot_idx);
 
       const uint32_t completed_after = ring_->completed_slots();
+      completed = completed_after;
       if (!record_underrun_if_lapped(completed_after, packed_seq)) {
         ++packed_seq;
       } else if (lapped_before) {

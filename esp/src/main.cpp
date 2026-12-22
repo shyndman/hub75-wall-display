@@ -1452,7 +1452,7 @@ void setup() {
     g_display_app.on_brightness_change(x);
   });
   automation_id_2->add_action(lambdaaction_id_3);
-  interval_intervalcallback_id->set_update_interval(10000);
+  interval_intervalcallback_id->set_update_interval(33);
   new(interval_intervalcallback_id_2) interval::IntervalCallback<esphome__automation_id_4__fn>();
   App.register_component_(interval_intervalcallback_id_2, 31);
   interval_intervalcallback_id_2->set_update_interval(10000);

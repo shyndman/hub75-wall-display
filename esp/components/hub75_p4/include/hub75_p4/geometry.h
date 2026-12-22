@@ -33,9 +33,9 @@ constexpr size_t ROW_PAIRS = HEIGHT / 2;
 /// Binary Code Modulation (BCM) color depth per channel (Bit Planes 0..7).
 constexpr size_t BIT_DEPTH = 8;
 
-/// Number of Scanout Slots in the internal-SRAM ping-pong ring.
-/// Four slots (~36 KB total) keep Core 1 three slots (~960 us at 32 MHz) ahead of AXI-GDMA.
-constexpr size_t SCANOUT_SLOT_COUNT = 4;
+/// Number of Scanout Slots in the internal-SRAM circular ring.
+/// Two slots (~18 KB total) keep Core 1 one slot (~320 us at 32 MHz) ahead of AXI-GDMA.
+constexpr size_t SCANOUT_SLOT_COUNT = 2;
 
 /// Total pixel count in one 512x64 Framebuffer (32,768 pixels = 128 KB in RGBX8888).
 constexpr size_t FRAMEBUFFER_PIXELS = WIDTH * HEIGHT;

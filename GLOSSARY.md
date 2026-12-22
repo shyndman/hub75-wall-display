@@ -1,11 +1,11 @@
 # Matrix Display
 
-A 512×64 LED matrix wall made of four 128×64 HUB75 panels chained right-to-left (rotated 180°) and driven by an ESP32-P4.
+A 512×64 LED matrix wall made of four 128×64 HUB75 panels chained right-to-left and driven by an ESP32-P4.
 
 ## Language
 
 **Framebuffer**:
-A full 512×64 pixel image buffer held in external PSRAM, either the front buffer currently being scanned out or the back buffer being drawn.
+A full 512×64 pixel image buffer held in internal SRAM, either the front buffer currently being scanned out or the back buffer being drawn.
 _Avoid_: Canvas, screen buffer, DRAM buffer
 
 **Row-Pair**:
@@ -17,7 +17,7 @@ One of the eight Binary Code Modulation slices (`0..7`) within a **Row-Pair** th
 _Avoid_: Plane, BCM slice, color bit
 
 **Scanout Slot**:
-A single **Row-Pair**'s packed hardware bitstream across all eight **Bit Planes**, stored in DMA-capable internal SRAM inside the ping-pong ring.
+A single **Row-Pair**'s packed hardware bitstream across all eight **Bit Planes**, stored in DMA-capable internal SRAM inside the circular scanout ring.
 _Avoid_: DMA buffer, row buffer, ring entry
 
 **OE Window**:

@@ -1,4 +1,9 @@
-//! TrueType font rasterizer producing 512×64 solid obstacle masks for `FluidSim`.
+//! TrueType text rasterizer for rigid fluid obstacles on the 512×64 LED display.
+//!
+//! Embeds Roboto Bold so the fluid scene runs identically regardless of working
+//! directory, lays out phrases with kerning, automatically scales down long
+//! phrases to preserve outer fluid channels, and thresholds glyph coverage into
+//! a binary solid mask consumed by `FluidSim::set_obstacle`.
 
 use ab_glyph::{Font, FontRef, PxScale, Rect, ScaleFont, point};
 
@@ -68,6 +73,8 @@ impl TextRasterizer {
         }
     }
 
+    /// Lays out `text` at `scale_px` with kerning and returns the outlined glyphs
+    /// alongside their tight combined inked bounding box, or `None` if blank.
     fn layout_glyphs(&self, text: &str, scale_px: f32) -> (Vec<ab_glyph::OutlinedGlyph>, Option<Rect>) {
         let scaled = self.font.as_scaled(PxScale::from(scale_px));
         let mut cursor_x = 0.0f32;

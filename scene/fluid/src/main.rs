@@ -1,7 +1,9 @@
-//! Standalone 512×64 fluid Scene with QOI encoding, local preview, and TCP streaming.
+//! Standalone 512×64 fluid Scene with QOI encoding, rigid text obstacles, local preview, and TCP streaming.
 //!
-//! Runs the SIMD fluid solver at 30 fps (two 60 Hz steps per frame) and encodes
-//! each RGB888 frame to QOI via `rapid-qoi` into a preallocated framed buffer.
+//! Runs the SIMD fluid solver at 30 fps (two 60 Hz steps per frame), cycles
+//! centered Roboto Bold phrases as black rigid barriers that push fluid away on
+//! appearance and pull it back on disappearance, and encodes each RGB888 frame
+//! to QOI via `rapid-qoi` into a preallocated framed buffer.
 //!
 //! Usage:
 //! - `cargo run --release` — 512×64 local preview window at 30 fps (Esc or close to quit)
@@ -10,6 +12,8 @@
 //! - `cargo run --release -- --bench [frames] [--seed <u64>]` — headless throughput run
 
 mod net;
+mod obstacle;
+mod puff;
 mod sim;
 mod text;
 
@@ -312,58 +316,6 @@ impl ApplicationHandler for WindowApp {
     }
 }
 
-const TEST_PHRASES: &[&str] = &[
-    "HELLO WORLD",
-    "FLUID DYNAMICS",
-    "PUSH & PULL",
-    "MATRIX DISPLAY",
-];
-const INITIAL_DELAY_FRAMES: u64 = 3 * TARGET_FPS;
-const PHRASE_HOLD_FRAMES: u64 = 5 * TARGET_FPS;
-const PHRASE_GAP_FRAMES: u64 = 4 * TARGET_FPS;
-
-struct PhraseScheduler {
-    rasterizer: TextRasterizer,
-    mask: Box<[bool; WIDTH * HEIGHT]>,
-    next_phrase: usize,
-    showing: bool,
-    frames_until_toggle: u64,
-}
-
-impl PhraseScheduler {
-    fn new() -> Self {
-        Self {
-            rasterizer: TextRasterizer::new(),
-            mask: vec![false; WIDTH * HEIGHT]
-                .into_boxed_slice()
-                .try_into()
-                .unwrap(),
-            next_phrase: 0,
-            showing: false,
-            frames_until_toggle: INITIAL_DELAY_FRAMES,
-        }
-    }
-
-    fn tick(&mut self, sim: &mut FluidSim) {
-        if self.frames_until_toggle > 0 {
-            self.frames_until_toggle -= 1;
-            return;
-        }
-        if self.showing {
-            sim.clear_obstacle();
-            self.showing = false;
-            self.frames_until_toggle = PHRASE_GAP_FRAMES;
-        } else {
-            let phrase = TEST_PHRASES[self.next_phrase];
-            self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
-            self.rasterizer.rasterize_centered(phrase, &mut self.mask);
-            sim.set_obstacle(&self.mask);
-            self.showing = true;
-            self.frames_until_toggle = PHRASE_HOLD_FRAMES;
-        }
-    }
-}
-
 struct FramePipeline {
     sim: FluidSim,
     phrases: PhraseScheduler,
@@ -426,6 +378,73 @@ impl FramePipeline {
 
     fn framed_bytes(&self, qoi_bytes: usize) -> &[u8] {
         &self.frame_buf[..FRAME_HEADER_BYTES + qoi_bytes]
+    }
+}
+
+const TEST_PHRASES: &[&str] = &[
+    "HELLO WORLD",
+    "FLUID DYNAMICS",
+    "PUSH & PULL",
+    "MATRIX DISPLAY",
+];
+const INITIAL_DELAY_FRAMES: u64 = 3 * TARGET_FPS;
+const PHRASE_HOLD_FRAMES: u64 = 5 * TARGET_FPS;
+const PHRASE_GAP_FRAMES: u64 = 4 * TARGET_FPS;
+
+enum PhraseState {
+    Waiting { frames_left: u64 },
+    Holding { frames_left: u64 },
+}
+
+struct PhraseScheduler {
+    rasterizer: TextRasterizer,
+    mask: Box<[bool; WIDTH * HEIGHT]>,
+    next_phrase: usize,
+    state: PhraseState,
+}
+
+impl PhraseScheduler {
+    fn new() -> Self {
+        Self {
+            rasterizer: TextRasterizer::new(),
+            mask: vec![false; WIDTH * HEIGHT]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
+            next_phrase: 0,
+            state: PhraseState::Waiting {
+                frames_left: INITIAL_DELAY_FRAMES,
+            },
+        }
+    }
+
+    /// Advances the phrase timer by one output frame, installing or clearing a
+    /// rigid text obstacle on `sim` whenever the active phase expires.
+    fn tick(&mut self, sim: &mut FluidSim) {
+        match &mut self.state {
+            PhraseState::Waiting { frames_left } | PhraseState::Holding { frames_left }
+                if *frames_left > 0 =>
+            {
+                *frames_left -= 1;
+            }
+            PhraseState::Holding { .. } => {
+                println!("obstacle: clearing phrase (pulling fluid inward)");
+                sim.clear_obstacle();
+                self.state = PhraseState::Waiting {
+                    frames_left: PHRASE_GAP_FRAMES,
+                };
+            }
+            PhraseState::Waiting { .. } => {
+                let phrase = TEST_PHRASES[self.next_phrase];
+                self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
+                self.rasterizer.rasterize_centered(phrase, &mut self.mask);
+                println!("obstacle: showing phrase \"{phrase}\" (pushing fluid outward)");
+                sim.set_obstacle(&self.mask);
+                self.state = PhraseState::Holding {
+                    frames_left: PHRASE_HOLD_FRAMES,
+                };
+            }
+        }
     }
 }
 

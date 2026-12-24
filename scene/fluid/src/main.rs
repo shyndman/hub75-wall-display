@@ -11,6 +11,7 @@
 
 mod net;
 mod sim;
+mod text;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -20,6 +21,7 @@ use net::{FRAME_HEADER_BYTES, FrameSender, parse_target_addr, write_frame_header
 use rapid_qoi::{Colors, Qoi};
 use sim::{FluidSim, HEIGHT, RGB_LEN, STEPS_PER_FRAME, WIDTH};
 use softbuffer::{Context, Surface};
+use text::TextRasterizer;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -310,8 +312,61 @@ impl ApplicationHandler for WindowApp {
     }
 }
 
+const TEST_PHRASES: &[&str] = &[
+    "HELLO WORLD",
+    "FLUID DYNAMICS",
+    "PUSH & PULL",
+    "MATRIX DISPLAY",
+];
+const INITIAL_DELAY_FRAMES: u64 = 3 * TARGET_FPS;
+const PHRASE_HOLD_FRAMES: u64 = 5 * TARGET_FPS;
+const PHRASE_GAP_FRAMES: u64 = 4 * TARGET_FPS;
+
+struct PhraseScheduler {
+    rasterizer: TextRasterizer,
+    mask: Box<[bool; WIDTH * HEIGHT]>,
+    next_phrase: usize,
+    showing: bool,
+    frames_until_toggle: u64,
+}
+
+impl PhraseScheduler {
+    fn new() -> Self {
+        Self {
+            rasterizer: TextRasterizer::new(),
+            mask: vec![false; WIDTH * HEIGHT]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
+            next_phrase: 0,
+            showing: false,
+            frames_until_toggle: INITIAL_DELAY_FRAMES,
+        }
+    }
+
+    fn tick(&mut self, sim: &mut FluidSim) {
+        if self.frames_until_toggle > 0 {
+            self.frames_until_toggle -= 1;
+            return;
+        }
+        if self.showing {
+            sim.clear_obstacle();
+            self.showing = false;
+            self.frames_until_toggle = PHRASE_GAP_FRAMES;
+        } else {
+            let phrase = TEST_PHRASES[self.next_phrase];
+            self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
+            self.rasterizer.rasterize_centered(phrase, &mut self.mask);
+            sim.set_obstacle(&self.mask);
+            self.showing = true;
+            self.frames_until_toggle = PHRASE_HOLD_FRAMES;
+        }
+    }
+}
+
 struct FramePipeline {
     sim: FluidSim,
+    phrases: PhraseScheduler,
     rgb_in: Vec<u8>,
     frame_buf: Vec<u8>,
     rgb_out: Vec<u8>,
@@ -328,6 +383,7 @@ impl FramePipeline {
     fn new(seed: u64) -> Self {
         Self {
             sim: FluidSim::new(seed),
+            phrases: PhraseScheduler::new(),
             rgb_in: vec![0u8; RGB_LEN],
             frame_buf: vec![0u8; FRAME_HEADER_BYTES + QOI_DESC.encoded_size_limit()],
             rgb_out: vec![0u8; RGB_LEN],
@@ -336,6 +392,7 @@ impl FramePipeline {
 
     fn produce_frame(&mut self, decode_rgb: bool) -> FrameMetrics {
         let t0 = Instant::now();
+        self.phrases.tick(&mut self.sim);
         for _ in 0..STEPS_PER_FRAME {
             self.sim.step();
         }

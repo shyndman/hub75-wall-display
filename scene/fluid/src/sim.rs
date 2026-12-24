@@ -7,6 +7,7 @@
 //! SIMD operations and Red-Black Gauss-Seidel relaxation for visual parity with
 //! the TypeScript reference.
 
+use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
 use wide::f32x8;
@@ -53,12 +54,33 @@ const TEMPO_MAX_PHASE_STEPS: u32 = 1500; // 25 s
 const WARMUP_PUFFS: usize = 8;
 const WARMUP_STEPS: usize = 60;
 
-const PUFF_COLORS: [[f32; 3]; 5] = [
+/// Fraction of ink displaced onto neighboring fluid cells when a solid appears.
+const INK_DISPLACE_KEEP: f32 = 0.85;
+/// Fluid halo radius (cells) pushed outward when a solid obstacle appears.
+const PUSH_RADIUS: usize = 8;
+/// Outward velocity source injected at the obstacle rim during an appear burst.
+const PUSH_VELOCITY: f32 = 5.0;
+/// Positive divergence source at the fluid rim to physically expel fluid outward.
+const PUSH_DIVERGENCE: f32 = 0.022;
+/// Number of 60 Hz steps over which the outward push burst decays.
+const PUSH_STEPS: u32 = 6;
+
+/// Fluid halo radius (cells) pulled inward when a solid obstacle vanishes.
+const PULL_RADIUS: usize = 12;
+/// Inward velocity source around the vacated silhouette during a vanish burst.
+const PULL_VELOCITY: f32 = 4.5;
+/// Negative divergence sink at the centerline of vacated cells to draw ink inward.
+const PULL_DIVERGENCE: f32 = 0.025;
+/// Number of 60 Hz steps over which the inward suction burst decays.
+const PULL_STEPS: u32 = 8;
+
+const PUFF_COLORS: [[f32; 3]; 6] = [
     [255.0, 80.0, 0.0],   // orange
     [0.0, 200.0, 255.0],  // cyan
     [255.0, 0.0, 150.0],  // magenta
     [255.0, 255.0, 0.0],  // yellow
     [0.0, 255.0, 80.0],   // lime
+    [0.0, 15.0, 145.0],   // navy
 ];
 
 const MASK_ALL: f32 = f32::from_bits(u32::MAX);
@@ -94,6 +116,18 @@ pub struct FluidSim {
     v0: Box<[f32; CELLS]>,
     ink: [Box<[f32; CELLS]>; 3],
     ink0: [Box<[f32; CELLS]>; 3],
+    /// `1.0` for fluid cells (and outer border), `0.0` for interior rigid obstacles.
+    fluid_mask: Box<[f32; CELLS]>,
+    /// Reciprocal count of fluid 4-neighbors for pressure relaxation (`0.0` on solids).
+    inv_fluid_neighbors: Box<[f32; CELLS]>,
+    /// Active velocity & divergence impulse fields for obstacle appear/vanish bursts.
+    impulse_u: Box<[f32; CELLS]>,
+    impulse_v: Box<[f32; CELLS]>,
+    impulse_div: Box<[f32; CELLS]>,
+    impulse_steps_left: u32,
+    impulse_steps_total: u32,
+    step_count: u64,
+    last_puff: [u64; PUFF_COLORS.len()],
     until_puff: f32,
     swirl_sign: f32,
     tempo: f32,
@@ -117,6 +151,15 @@ impl FluidSim {
             v0: zero_field(),
             ink: [zero_field(), zero_field(), zero_field()],
             ink0: [zero_field(), zero_field(), zero_field()],
+            fluid_mask: filled_field(1.0),
+            inv_fluid_neighbors: filled_field(0.25),
+            impulse_u: zero_field(),
+            impulse_v: zero_field(),
+            impulse_div: zero_field(),
+            impulse_steps_left: 0,
+            impulse_steps_total: 1,
+            step_count: 0,
+            last_puff: [0; PUFF_COLORS.len()],
             until_puff: 0.0,
             swirl_sign,
             tempo,
@@ -135,8 +178,272 @@ impl FluidSim {
         sim
     }
 
+    /// Installs a rigid 512×64 obstacle mask, shifts any ink trapped inside the
+    /// newly solid cells onto adjacent fluid cells, and launches an outward push burst.
+    pub fn set_obstacle(&mut self, solid: &[bool; WIDTH * HEIGHT]) {
+        let mut new_fluid = filled_field(1.0);
+        let mut newly_solid = vec![false; CELLS];
+        let mut has_new_solid = false;
+
+        for y in 0..HEIGHT {
+            let src_row = y * WIDTH;
+            let dst_row = (y + 1) * NX + 1;
+            for x in 0..WIDTH {
+                if solid[src_row + x] {
+                    let idx = dst_row + x;
+                    new_fluid[idx] = 0.0;
+                    if self.fluid_mask[idx] > 0.5 {
+                        newly_solid[idx] = true;
+                        has_new_solid = true;
+                    }
+                }
+            }
+        }
+
+        if has_new_solid {
+            // 1. Multi-source BFS from fluid border into newly solid cells to
+            //    displace trapped ink onto the nearest exterior fluid cell.
+            let mut nearest_fluid = vec![usize::MAX; CELLS];
+            let mut queue = VecDeque::new();
+
+            for j in 1..NY - 1 {
+                let row = j * NX;
+                for i in 1..NX - 1 {
+                    let idx = row + i;
+                    if new_fluid[idx] > 0.5
+                        && (newly_solid[idx - 1]
+                            || newly_solid[idx + 1]
+                            || newly_solid[idx - NX]
+                            || newly_solid[idx + NX])
+                    {
+                        nearest_fluid[idx] = idx;
+                        queue.push_back(idx);
+                    }
+                }
+            }
+
+            while let Some(cur) = queue.pop_front() {
+                let target = nearest_fluid[cur];
+                for nb in [cur - 1, cur + 1, cur - NX, cur + NX] {
+                    if newly_solid[nb] && nearest_fluid[nb] == usize::MAX {
+                        nearest_fluid[nb] = target;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+
+            for j in 1..NY - 1 {
+                let row = j * NX;
+                for i in 1..NX - 1 {
+                    let idx = row + i;
+                    if newly_solid[idx] {
+                        let target = nearest_fluid[idx];
+                        if target != usize::MAX {
+                            for channel in &mut self.ink {
+                                channel[target] += channel[idx] * INK_DISPLACE_KEEP;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Build outward push velocity halo and positive rim divergence.
+            self.build_radial_impulse(
+                &newly_solid,
+                Some(&new_fluid),
+                PUSH_RADIUS,
+                PUSH_VELOCITY,
+                Some(PUSH_DIVERGENCE),
+            );
+            self.impulse_steps_total = PUSH_STEPS;
+            self.impulse_steps_left = PUSH_STEPS;
+        }
+
+        // Zero velocity and ink inside solid cells and recompute fluid neighbor weights.
+        self.inv_fluid_neighbors.fill(0.25);
+
+        for j in 1..NY - 1 {
+            let row = j * NX;
+            for i in 1..NX - 1 {
+                let idx = row + i;
+                if new_fluid[idx] < 0.5 {
+                    self.u[idx] = 0.0;
+                    self.v[idx] = 0.0;
+                    for channel in &mut self.ink {
+                        channel[idx] = 0.0;
+                    }
+                    self.inv_fluid_neighbors[idx] = 0.0;
+                } else {
+                    let neighbors = new_fluid[idx - 1]
+                        + new_fluid[idx + 1]
+                        + new_fluid[idx - NX]
+                        + new_fluid[idx + NX];
+                    self.inv_fluid_neighbors[idx] = if neighbors > 0.0 {
+                        1.0 / neighbors
+                    } else {
+                        0.0
+                    };
+                }
+            }
+        }
+
+        self.fluid_mask = new_fluid;
+    }
+
+    /// Removes the current rigid obstacle and launches an inward suction burst
+    /// so surrounding fluid and ink rush back into the vacated silhouette.
+    pub fn clear_obstacle(&mut self) {
+        let mut vacated = vec![false; CELLS];
+        let mut has_vacated = false;
+
+        for j in 1..NY - 1 {
+            let row = j * NX;
+            for i in 1..NX - 1 {
+                let idx = row + i;
+                if self.fluid_mask[idx] < 0.5 {
+                    vacated[idx] = true;
+                    has_vacated = true;
+                }
+            }
+        }
+
+        if !has_vacated {
+            return;
+        }
+
+        // 1. Build inward velocity halo around the vacated silhouette.
+        self.build_radial_impulse(&vacated, None, PULL_RADIUS, -PULL_VELOCITY, None);
+
+        // 2. BFS inward from the fluid border into vacated cells so negative
+        //    divergence slopes smoothly toward each stroke's centerline.
+        let mut depth = vec![u16::MAX; CELLS];
+        let mut max_depth = 1u16;
+        let mut queue = VecDeque::new();
+
+        for j in 1..NY - 1 {
+            let row = j * NX;
+            for i in 1..NX - 1 {
+                let idx = row + i;
+                if vacated[idx]
+                    && (!vacated[idx - 1]
+                        || !vacated[idx + 1]
+                        || !vacated[idx - NX]
+                        || !vacated[idx + NX])
+                {
+                    depth[idx] = 1;
+                    queue.push_back(idx);
+                }
+            }
+        }
+
+        while let Some(cur) = queue.pop_front() {
+            let next_d = depth[cur] + 1;
+            for nb in [cur - 1, cur + 1, cur - NX, cur + NX] {
+                if vacated[nb] && depth[nb] == u16::MAX {
+                    depth[nb] = next_d;
+                    max_depth = max_depth.max(next_d);
+                    queue.push_back(nb);
+                }
+            }
+        }
+
+        let inv_max_depth = 1.0 / (max_depth as f32);
+        for idx in 0..CELLS {
+            if depth[idx] != u16::MAX {
+                self.impulse_div[idx] = -PULL_DIVERGENCE * (depth[idx] as f32) * inv_max_depth;
+            }
+        }
+
+        self.impulse_steps_total = PULL_STEPS;
+        self.impulse_steps_left = PULL_STEPS;
+        self.fluid_mask.fill(1.0);
+        self.inv_fluid_neighbors.fill(0.25);
+    }
+
+    /// Populates `impulse_u`, `impulse_v`, and optionally rim `impulse_div` via a
+    /// multi-source BFS outward from `seeds`. Positive `velocity` pushes outward;
+    /// negative `velocity` pulls inward.
+    fn build_radial_impulse(
+        &mut self,
+        seeds: &[bool],
+        passable: Option<&[f32; CELLS]>,
+        radius: usize,
+        velocity: f32,
+        rim_divergence: Option<f32>,
+    ) {
+        self.impulse_u.fill(0.0);
+        self.impulse_v.fill(0.0);
+        self.impulse_div.fill(0.0);
+
+        let mut origin = vec![u32::MAX; CELLS];
+        let mut steps = vec![u16::MAX; CELLS];
+        let mut queue = VecDeque::new();
+
+        for j in 1..NY - 1 {
+            let row = j * NX;
+            for i in 1..NX - 1 {
+                let idx = row + i;
+                if seeds[idx] {
+                    origin[idx] = idx as u32;
+                    steps[idx] = 0;
+                    queue.push_back(idx);
+                }
+            }
+        }
+
+        while let Some(cur) = queue.pop_front() {
+            let d = steps[cur];
+            if d as usize >= radius {
+                continue;
+            }
+            let src = origin[cur];
+            for nb in [cur - 1, cur + 1, cur - NX, cur + NX] {
+                let x = nb % NX;
+                let y = nb / NX;
+                if x == 0 || x == NX - 1 || y == 0 || y == NY - 1 {
+                    continue;
+                }
+                if passable.is_none_or(|m| m[nb] > 0.5) && steps[nb] == u16::MAX {
+                    origin[nb] = src;
+                    steps[nb] = d + 1;
+                    queue.push_back(nb);
+                }
+            }
+        }
+
+        let radius_f = radius as f32;
+        for j in 1..NY - 1 {
+            let row = j * NX;
+            for i in 1..NX - 1 {
+                let idx = row + i;
+                if passable.is_none_or(|m| m[idx] > 0.5)
+                    && steps[idx] > 0
+                    && steps[idx] != u16::MAX
+                {
+                    let src = origin[idx] as usize;
+                    let sx = src % NX;
+                    let sy = src / NX;
+                    let dx = (i as isize - sx as isize) as f32;
+                    let dy = (j as isize - sy as isize) as f32;
+                    let dist = dx.hypot(dy);
+                    if dist > 0.0 && dist <= radius_f {
+                        let falloff = 1.0 - dist / radius_f;
+                        self.impulse_u[idx] = (dx / dist) * velocity * falloff;
+                        self.impulse_v[idx] = (dy / dist) * velocity * falloff;
+                        if let Some(div) = rim_divergence
+                            && dist <= 2.5
+                        {
+                            self.impulse_div[idx] = div * (1.0 - dist / 2.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Advances the velocity and RGB ink fields by one 60 Hz simulation step.
     pub fn step(&mut self) {
+        self.step_count += 1;
         self.advance_tempo();
 
         self.until_puff -= 1.0;
@@ -148,23 +455,74 @@ impl FluidSim {
             self.until_puff = base * jitter;
         }
 
-        add_source(&mut self.u, &self.u0);
-        add_source(&mut self.v, &self.v0);
-        diffuse(Bound::Horizontal, &mut self.u0, &self.u);
-        diffuse(Bound::Vertical, &mut self.v0, &self.v);
-        project(&mut self.u0, &mut self.v0, &mut self.u, &mut self.v);
-        advect(Bound::Horizontal, &mut self.u, &self.u0, &self.u0, &self.v0);
-        advect(Bound::Vertical, &mut self.v, &self.v0, &self.u0, &self.v0);
-        project(&mut self.u, &mut self.v, &mut self.u0, &mut self.v0);
+        let div_scale = if self.impulse_steps_left > 0 {
+            let weight = self.impulse_steps_left as f32 / self.impulse_steps_total as f32;
+            for idx in 0..CELLS {
+                let m = self.fluid_mask[idx] * weight;
+                self.u0[idx] += self.impulse_u[idx] * m;
+                self.v0[idx] += self.impulse_v[idx] * m;
+            }
+            self.impulse_steps_left -= 1;
+            weight
+        } else {
+            0.0
+        };
+
+        add_source_masked(&mut self.u, &self.u0, &self.fluid_mask);
+        add_source_masked(&mut self.v, &self.v0, &self.fluid_mask);
+        diffuse(Bound::Horizontal, &mut self.u0, &self.u, &self.fluid_mask);
+        diffuse(Bound::Vertical, &mut self.v0, &self.v, &self.fluid_mask);
+        project(
+            &mut self.u0,
+            &mut self.v0,
+            &mut self.u,
+            &mut self.v,
+            &self.fluid_mask,
+            &self.inv_fluid_neighbors,
+            &self.impulse_div,
+            0.5 * div_scale,
+        );
+        advect(
+            Bound::Horizontal,
+            &mut self.u,
+            &self.u0,
+            &self.u0,
+            &self.v0,
+            &self.fluid_mask,
+        );
+        advect(
+            Bound::Vertical,
+            &mut self.v,
+            &self.v0,
+            &self.u0,
+            &self.v0,
+            &self.fluid_mask,
+        );
+        project(
+            &mut self.u,
+            &mut self.v,
+            &mut self.u0,
+            &mut self.v0,
+            &self.fluid_mask,
+            &self.inv_fluid_neighbors,
+            &self.impulse_div,
+            0.5 * div_scale,
+        );
 
         // DIFFUSION == 0: add source into ink, copy into ink0 + set_bounds, then
         // advect & fade all 3 channels in one fused pass.
         for c in 0..3 {
-            add_source(&mut self.ink[c], &self.ink0[c]);
+            add_source_masked(&mut self.ink[c], &self.ink0[c], &self.fluid_mask);
             self.ink0[c].copy_from_slice(&*self.ink[c]);
             set_bounds(Bound::Scalar, &mut self.ink0[c]);
         }
-        advect_and_fade_ink(&mut self.ink, &self.ink0, &self.u, &self.v);
+        advect_and_fade_ink(
+            &mut self.ink,
+            &self.ink0,
+            &self.u,
+            &self.v,
+            &self.fluid_mask,
+        );
 
         for channel in &mut self.ink0 {
             channel.fill(0.0);
@@ -255,7 +613,9 @@ impl FluidSim {
         let cy = 1
             + (HEIGHT as f32 * 0.5 + (self.rng.f32() - 0.5) * HEIGHT as f32 * PUFF_SPAWN_SPAN)
                 .floor() as isize;
-        let color = PUFF_COLORS[self.rng.usize(..PUFF_COLORS.len())];
+        let index = pick_color(&mut self.rng, self.step_count, &self.last_puff);
+        self.last_puff[index] = self.step_count;
+        let color = PUFF_COLORS[index];
         let phase = self.rng.f32() * TAU;
         let radius_f = radius as f32;
 
@@ -296,32 +656,44 @@ impl FluidSim {
     }
 }
 
-fn diffuse(b: Bound, x: &mut [f32; CELLS], x0: &[f32; CELLS]) {
+fn diffuse(b: Bound, x: &mut [f32; CELLS], x0: &[f32; CELLS], fluid_mask: &[f32; CELLS]) {
     let a = DT * VISCOSITY * GRID_SCALE * GRID_SCALE;
-    lin_solve(b, x, x0, a, 1.0 + 4.0 * a);
+    lin_solve(b, x, x0, a, 1.0 / (1.0 + 4.0 * a), fluid_mask);
 }
 
 /// Enforces incompressibility on `(u, v)` by solving for pressure `p` from
-/// velocity divergence `div` and subtracting its gradient.
+/// velocity divergence `div` and subtracting its gradient, honoring interior
+/// rigid obstacles with zero-flux Neumann boundary conditions.
+#[allow(clippy::too_many_arguments)]
 fn project(
     u: &mut [f32; CELLS],
     v: &mut [f32; CELLS],
     p: &mut [f32; CELLS],
     div: &mut [f32; CELLS],
+    fluid_mask: &[f32; CELLS],
+    inv_fluid_neighbors: &[f32; CELLS],
+    impulse_div: &[f32; CELLS],
+    div_scale: f32,
 ) {
     let h = 1.0 / GRID_SCALE;
     let neg_half_h = f32x8::splat(-0.5 * h);
     let half_inv_h = f32x8::splat(0.5 / h);
+    let vdiv_scale = f32x8::splat(div_scale);
     let zero = f32x8::splat(0.0);
+    let one = f32x8::splat(1.0);
 
     for j in 1..NY - 1 {
         let row = j * NX;
         let mut idx = row + 1;
         let end = row + NX - 1;
         while idx < end {
-            let d = neg_half_h
+            let fluid_c = load8(fluid_mask, idx);
+            let mut d = neg_half_h
                 * (load8(u, idx + 1) - load8(u, idx - 1) + load8(v, idx + NX) - load8(v, idx - NX));
-            store8(div, idx, d);
+            if div_scale != 0.0 {
+                d += load8(impulse_div, idx) * vdiv_scale;
+            }
+            store8(div, idx, d * fluid_c);
             store8(p, idx, zero);
             idx += 8;
         }
@@ -329,15 +701,22 @@ fn project(
 
     set_bounds(Bound::Scalar, div);
     set_bounds(Bound::Scalar, p);
-    lin_solve(Bound::Scalar, p, div, 1.0, 4.0);
+    lin_solve(Bound::Scalar, p, div, 1.0, 1.0, inv_fluid_neighbors);
 
     for j in 1..NY - 1 {
         let row = j * NX;
         let mut idx = row + 1;
         let end = row + NX - 1;
         while idx < end {
-            let nu = load8(u, idx) - half_inv_h * (load8(p, idx + 1) - load8(p, idx - 1));
-            let nv = load8(v, idx) - half_inv_h * (load8(p, idx + NX) - load8(p, idx - NX));
+            let fluid_c = load8(fluid_mask, idx);
+            let p_c = load8(p, idx);
+            // Solid neighbors hold p = 0; substituting p_c enforces dp/dn = 0 at obstacle faces.
+            let p_r = load8(p, idx + 1) + (one - load8(fluid_mask, idx + 1)) * p_c;
+            let p_l = load8(p, idx - 1) + (one - load8(fluid_mask, idx - 1)) * p_c;
+            let p_d = load8(p, idx + NX) + (one - load8(fluid_mask, idx + NX)) * p_c;
+            let p_u = load8(p, idx - NX) + (one - load8(fluid_mask, idx - NX)) * p_c;
+            let nu = (load8(u, idx) - half_inv_h * (p_r - p_l)) * fluid_c;
+            let nv = (load8(v, idx) - half_inv_h * (p_d - p_u)) * fluid_c;
             store8(u, idx, nu);
             store8(v, idx, nv);
             idx += 8;
@@ -354,6 +733,7 @@ fn advect(
     d0: &[f32; CELLS],
     u: &[f32; CELLS],
     v: &[f32; CELLS],
+    fluid_mask: &[f32; CELLS],
 ) {
     let dt0 = f32x8::splat(DT * GRID_SCALE);
     for j in 1..NY - 1 {
@@ -363,7 +743,7 @@ fn advect(
         while i < NX - 1 {
             let idx = row + i;
             let bt = backtrace(i as f32, j_f, load8(u, idx), load8(v, idx), dt0);
-            store8(d, idx, bilinear_gather(d0, &bt));
+            store8(d, idx, bilinear_gather(d0, &bt) * load8(fluid_mask, idx));
             i += 8;
         }
     }
@@ -377,6 +757,7 @@ fn advect_and_fade_ink(
     ink0: &[Box<[f32; CELLS]>; 3],
     u: &[f32; CELLS],
     v: &[f32; CELLS],
+    fluid_mask: &[f32; CELLS],
 ) {
     let dt0 = f32x8::splat(DT * GRID_SCALE);
     let vfade = f32x8::splat(FADE);
@@ -388,8 +769,9 @@ fn advect_and_fade_ink(
         while i < NX - 1 {
             let idx = row + i;
             let bt = backtrace(i as f32, j_f, load8(u, idx), load8(v, idx), dt0);
+            let fade_mask = vfade * load8(fluid_mask, idx);
             for c in 0..3 {
-                let val = bilinear_gather(&ink0[c], &bt) * vfade;
+                let val = bilinear_gather(&ink0[c], &bt) * fade_mask;
                 store8(&mut *ink[c], idx, val);
             }
             i += 8;
@@ -401,12 +783,18 @@ fn advect_and_fade_ink(
 }
 
 /// Red-Black Gauss-Seidel linear solver vectorized 8 cells at a time.
-/// Within any 8-cell interior slice starting at odd column `i`, even lanes share
-/// one checkerboard parity and odd lanes share the other, so a single SIMD blend
-/// updates all matching-parity cells without reading modified neighbors.
-fn lin_solve(b: Bound, x: &mut [f32; CELLS], x0: &[f32; CELLS], a: f32, c: f32) {
+/// `cell_scale` holds `fluid_mask` for diffusion (no-slip zero on solids) or
+/// `inv_fluid_neighbors` for pressure relaxation (Neumann zero-flux on solids).
+fn lin_solve(
+    b: Bound,
+    x: &mut [f32; CELLS],
+    x0: &[f32; CELLS],
+    a: f32,
+    inv_c: f32,
+    cell_scale: &[f32; CELLS],
+) {
     let va = f32x8::splat(a);
-    let vc_recip = f32x8::splat(1.0 / c);
+    let vinv_c = f32x8::splat(inv_c);
     // Staging the current row avoids partial store-to-load forwarding stalls
     // when iteration k+1 loads `idx - 1` overlapping iteration k's 32-byte store.
     let mut row_buf = [0.0f32; NX];
@@ -430,7 +818,7 @@ fn lin_solve(b: Bound, x: &mut [f32; CELLS], x0: &[f32; CELLS], a: f32, c: f32) 
                         + load8(&row_buf, i + 1)
                         + load8(x, idx - NX)
                         + load8(x, idx + NX);
-                    let updated = (load8(x0, idx) + va * sum) * vc_recip;
+                    let updated = (load8(x0, idx) + va * sum) * vinv_c * load8(cell_scale, idx);
                     store8(x, idx, mask.select(updated, cur));
                     i += 8;
                 }
@@ -468,9 +856,9 @@ fn set_bounds(b: Bound, x: &mut [f32; CELLS]) {
     x[bottom + NX - 1] = 0.5 * (x[bottom + NX - 2] + x[bottom - 1]);
 }
 
-fn add_source(x: &mut [f32; CELLS], s: &[f32; CELLS]) {
-    for (dst, &src) in x.iter_mut().zip(s) {
-        *dst += DT * src;
+fn add_source_masked(x: &mut [f32; CELLS], s: &[f32; CELLS], fluid_mask: &[f32; CELLS]) {
+    for ((dst, &src), &mask) in x.iter_mut().zip(s).zip(fluid_mask) {
+        *dst = (*dst + DT * src) * mask;
     }
 }
 
@@ -539,13 +927,177 @@ fn store8(slice: &mut [f32], idx: usize, v: f32x8) {
     slice[idx..idx + 8].copy_from_slice(&v.to_array());
 }
 
+fn pick_color(rng: &mut fastrand::Rng, step: u64, last_puff: &[u64; PUFF_COLORS.len()]) -> usize {
+    let weights = last_puff.map(|last| step - last);
+    let total = weights.iter().sum::<u64>();
+    if total == 0 {
+        // Warmup puffs all happen before the first simulation step.
+        return rng.usize(..weights.len());
+    }
+    let ticket = rng.u64(..total);
+    let mut end = 0;
+    for (index, weight) in weights.into_iter().enumerate() {
+        end += weight;
+        if ticket < end {
+            return index;
+        }
+    }
+    unreachable!("ticket is below the total weight")
+}
+
+fn filled_field(val: f32) -> Box<[f32; CELLS]> {
+    vec![val; CELLS].into_boxed_slice().try_into().unwrap()
+}
+
 fn zero_field() -> Box<[f32; CELLS]> {
-    vec![0.0f32; CELLS].into_boxed_slice().try_into().unwrap()
+    filled_field(0.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rect_mask(x0: usize, y0: usize, x1: usize, y1: usize) -> Box<[bool; WIDTH * HEIGHT]> {
+        let mut mask: Box<[bool; WIDTH * HEIGHT]> = vec![false; WIDTH * HEIGHT]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                mask[y * WIDTH + x] = true;
+            }
+        }
+        mask
+    }
+
+    #[test]
+    fn obstacle_renders_black_blocks_velocity_and_pushes_outward() {
+        let mut sim = FluidSim::new(7);
+        // Seed uniform ink across a block region so we can verify displacement.
+        let mask = rect_mask(240, 22, 272, 42);
+        for y in 22..42 {
+            for x in 240..272 {
+                let idx = (y + 1) * NX + (x + 1);
+                sim.ink[0][idx] = 1.0;
+            }
+        }
+
+        let border_idx = 22 * NX + 256; // fluid cell directly above y=22, x=255
+        let border_before = sim.ink[0][border_idx];
+
+        sim.set_obstacle(&mask);
+
+        assert!(
+            sim.ink[0][border_idx] > border_before,
+            "expected trapped ink to displace onto fluid rim"
+        );
+
+        // Step once and check outward velocity on both left and right sides of the block.
+        sim.step();
+        let right_idx = (32 + 1) * NX + (273 + 1);
+        let left_idx = (32 + 1) * NX + (238 + 1);
+        assert!(
+            sim.u[right_idx] > 0.0,
+            "expected rightward push outside right edge, got {}",
+            sim.u[right_idx]
+        );
+        assert!(
+            sim.u[left_idx] < 0.0,
+            "expected leftward push outside left edge, got {}",
+            sim.u[left_idx]
+        );
+
+        for _ in 0..30 {
+            sim.step();
+        }
+
+        let mut rgb = vec![0u8; RGB_LEN];
+        sim.render_rgb(&mut rgb);
+        for y in 22..42 {
+            for x in 240..272 {
+                let o = (y * WIDTH + x) * 3;
+                assert_eq!(&rgb[o..o + 3], &[0, 0, 0], "solid pixel must stay black");
+                let idx = (y + 1) * NX + (x + 1);
+                assert_eq!(sim.u[idx], 0.0);
+                assert_eq!(sim.v[idx], 0.0);
+            }
+        }
+        assert!(sim.u.iter().all(|v| v.is_finite()));
+        assert!(sim.v.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn clearing_obstacle_pulls_surrounding_fluid_and_ink_inward() {
+        let mut sim = FluidSim::new(11);
+        let mask = rect_mask(248, 24, 264, 40);
+        sim.set_obstacle(&mask);
+        // Place bright ink directly around the obstacle after settling it.
+        for _ in 0..20 {
+            sim.step();
+        }
+        for y in 18..46 {
+            for x in 242..270 {
+                if !mask[y * WIDTH + x] {
+                    let idx = (y + 1) * NX + (x + 1);
+                    sim.ink[1][idx] = 2.0;
+                }
+            }
+        }
+
+        sim.clear_obstacle();
+        sim.step();
+
+        // Surrounding fluid just right of the vacated block should move left (inward),
+        // and fluid just left of it should move right (inward).
+        let right_idx = (32 + 1) * NX + (266 + 1);
+        let left_idx = (32 + 1) * NX + (245 + 1);
+        assert!(
+            sim.u[right_idx] < 0.0,
+            "expected inward pull from right, got {}",
+            sim.u[right_idx]
+        );
+        assert!(
+            sim.u[left_idx] > 0.0,
+            "expected inward pull from left, got {}",
+            sim.u[left_idx]
+        );
+
+        for _ in 0..15 {
+            sim.step();
+        }
+        let center_idx = (32 + 1) * NX + (256 + 1);
+        assert!(
+            sim.ink[1][center_idx] > 0.1,
+            "expected ink to be pulled into vacated center, got {}",
+            sim.ink[1][center_idx]
+        );
+        assert!(sim.u.iter().all(|v| v.is_finite()));
+        assert!(sim.v.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn warmup_and_first_puff_are_uniform() {
+        let mut rng = fastrand::Rng::with_seed(42);
+        for step in [0, 1] {
+            let mut counts = [0; PUFF_COLORS.len()];
+            for _ in 0..6000 {
+                counts[pick_color(&mut rng, step, &[0; PUFF_COLORS.len()])] += 1;
+            }
+            assert!(counts.iter().all(|n| (850..1150).contains(n)));
+        }
+    }
+
+    #[test]
+    fn older_colors_are_favored_but_repeats_remain_possible() {
+        let mut rng = fastrand::Rng::with_seed(42);
+        let mut last_puff = [0; PUFF_COLORS.len()];
+        last_puff[0] = 9;
+        // One step since the last puff versus ten for each other color.
+        let repeats = (0..5100)
+            .filter(|_| pick_color(&mut rng, 10, &last_puff) == 0)
+            .count();
+        assert!((60..140).contains(&repeats));
+    }
 
     #[test]
     fn finite_non_black_over_many_steps() {

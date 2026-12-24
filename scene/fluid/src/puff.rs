@@ -103,12 +103,8 @@ impl PuffEmitter {
         obstacle: &ObstacleField,
     ) {
         let radius = (PUFF_MIN_RADIUS + self.rng.f32() * PUFF_RADIUS_SPAN).floor() as isize;
-        let cx = 1
-            + (WIDTH as f32 * 0.5 + (self.rng.f32() - 0.5) * WIDTH as f32 * PUFF_SPAWN_SPAN)
-                .floor() as isize;
-        let cy = 1
-            + (HEIGHT as f32 * 0.5 + (self.rng.f32() - 0.5) * HEIGHT as f32 * PUFF_SPAWN_SPAN)
-                .floor() as isize;
+        let cx = self.random_axis_coord(WIDTH);
+        let cy = self.random_axis_coord(HEIGHT);
         let index = pick_color(&mut self.rng, self.step_count, &self.last_puff);
         self.last_puff[index] = self.step_count;
         let color = PUFF_COLORS[index];
@@ -157,6 +153,11 @@ impl PuffEmitter {
     #[cfg(test)]
     pub(crate) fn delay_next_puff(&mut self, steps: f32) {
         self.until_puff = steps;
+    }
+
+    fn random_axis_coord(&mut self, extent: usize) -> isize {
+        let span = extent as f32;
+        1 + (span * 0.5 + (self.rng.f32() - 0.5) * span * PUFF_SPAWN_SPAN).floor() as isize
     }
 
     /// Updates the puff-rate tempo using asymmetric random-walk acceleration.

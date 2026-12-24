@@ -27,8 +27,11 @@ pub const RGB_LEN: usize = WIDTH * HEIGHT * 3;
 /// Simulation steps executed per 30 fps output frame (60 Hz sim / 30 fps).
 pub const STEPS_PER_FRAME: usize = 2;
 
+/// Grid width including the 1-cell left and right wall borders (`WIDTH + 2`).
 pub(crate) const NX: usize = WIDTH + 2;
+/// Grid height including the 1-cell top and bottom wall borders (`HEIGHT + 2`).
 pub(crate) const NY: usize = HEIGHT + 2;
+/// Total grid cells including the wall border (`NX * NY`).
 pub(crate) const CELLS: usize = NX * NY;
 /// Cells per unit length; square cells, so both axes share this scale.
 const GRID_SCALE: f32 = HEIGHT as f32;
@@ -204,18 +207,14 @@ fn project(
     obstacle: &ObstacleField,
     div_scale: f32,
 ) {
-    let h = 1.0 / GRID_SCALE;
-    let neg_half_h = f32x8::splat(-0.5 * h);
-    let half_inv_h = f32x8::splat(0.5 / h);
+    let neg_half_h = f32x8::splat(-0.5 / GRID_SCALE);
+    let half_inv_h = f32x8::splat(0.5 * GRID_SCALE);
     let vdiv_scale = f32x8::splat(div_scale);
-    let zero = f32x8::splat(0.0);
-    let one = f32x8::splat(1.0);
-    let fluid: &[f32] = &*obstacle.fluid_mask;
-    let impulse_div: &[f32] = &*obstacle.impulse_div;
+    let (zero, one) = (f32x8::splat(0.0), f32x8::splat(1.0));
+    let (fluid, impulse_div): (&[f32], &[f32]) = (&*obstacle.fluid_mask, &*obstacle.impulse_div);
 
     for j in 1..NY - 1 {
-        let mut idx = j * NX + 1;
-        let end = j * NX + NX - 1;
+        let (mut idx, end) = (j * NX + 1, j * NX + NX - 1);
         while idx < end {
             let mut d = neg_half_h
                 * (load8(u, idx + 1) - load8(u, idx - 1) + load8(v, idx + NX) - load8(v, idx - NX));
@@ -233,8 +232,7 @@ fn project(
     lin_solve(Bound::Scalar, p, div, 1.0, 1.0, &obstacle.inv_fluid_neighbors);
 
     for j in 1..NY - 1 {
-        let mut idx = j * NX + 1;
-        let end = j * NX + NX - 1;
+        let (mut idx, end) = (j * NX + 1, j * NX + NX - 1);
         while idx < end {
             let fluid_c = load8(fluid, idx);
             let p_c = load8(p, idx);
@@ -468,10 +466,12 @@ fn store8(slice: &mut [f32], idx: usize, v: f32x8) {
     slice[idx..idx + 8].copy_from_slice(&v.to_array());
 }
 
+/// Allocates a boxed `CELLS`-element grid initialized to `val`.
 pub(crate) fn filled_field(val: f32) -> Box<[f32; CELLS]> {
     vec![val; CELLS].into_boxed_slice().try_into().unwrap()
 }
 
+/// Allocates a zero-initialized boxed `CELLS`-element grid.
 pub(crate) fn zero_field() -> Box<[f32; CELLS]> {
     filled_field(0.0)
 }

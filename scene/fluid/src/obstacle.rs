@@ -70,7 +70,7 @@ impl ObstacleField {
     /// Returns `true` when grid cell `idx` is fluid (not part of a rigid obstacle).
     #[inline(always)]
     pub(crate) fn is_fluid(&self, idx: usize) -> bool {
-        self.fluid_mask[idx] > 0.5
+        is_fluid_cell(self.fluid_mask[idx])
     }
 
     /// Clamps each lane's backtrace ray `(start -> target)` to the last fluid
@@ -252,7 +252,7 @@ impl ObstacleField {
             let row = j * NX;
             for i in 1..NX - 1 {
                 let idx = row + i;
-                if new_fluid[idx] < 0.5 {
+                if !is_fluid_cell(new_fluid[idx]) {
                     u[idx] = 0.0;
                     v[idx] = 0.0;
                     for channel in ink.iter_mut() {
@@ -308,7 +308,7 @@ impl ObstacleField {
             let row = j * NX;
             for i in 1..NX - 1 {
                 let idx = row + i;
-                if !passable.is_none_or(|m| m[idx] > 0.5)
+                if !passable.is_none_or(|m| is_fluid_cell(m[idx]))
                     || steps[idx] == 0
                     || steps[idx] == u16::MAX
                 {
@@ -387,7 +387,7 @@ fn displace_trapped_ink(
         let row = j * NX;
         for i in 1..NX - 1 {
             let idx = row + i;
-            if new_fluid[idx] > 0.5 && neighbors4(idx).into_iter().any(|nb| newly_solid[nb]) {
+            if is_fluid_cell(new_fluid[idx]) && neighbors4(idx).into_iter().any(|nb| newly_solid[nb]) {
                 nearest_fluid[idx] = idx;
                 queue.push_back(idx);
             }
@@ -453,7 +453,7 @@ fn bfs_outward_from_seeds(
             if x == 0 || x == NX - 1 || y == 0 || y == NY - 1 {
                 continue;
             }
-            if passable.is_none_or(|m| m[nb] > 0.5) && steps[nb] == u16::MAX {
+            if passable.is_none_or(|m| is_fluid_cell(m[nb])) && steps[nb] == u16::MAX {
                 origin[nb] = src;
                 steps[nb] = d + 1;
                 queue.push_back(nb);
@@ -462,6 +462,11 @@ fn bfs_outward_from_seeds(
     }
 
     (origin, steps)
+}
+
+#[inline(always)]
+fn is_fluid_cell(mask_val: f32) -> bool {
+    mask_val > 0.5
 }
 
 #[inline(always)]

@@ -5,10 +5,11 @@
 //! (`STEPS_PER_FRAME = 2` per 30 fps output frame) using 8-wide `wide::f32x8`
 //! SIMD operations and Red-Black Gauss-Seidel relaxation.
 //!
-//! Supports elapsed-step weighted puff colour selection and rigid interior
-//! obstacles (via `crate::obstacle::ObstacleField`) that block flow, clamp
-//! advection backtraces against solid strokes, render black, and inject
-//! outward push / inward pull bursts when obstacles appear or vanish.
+//! Supports elapsed-step weighted puff colour selection (including targeted
+//! `add_puff_at`) and interior obstacles (via `crate::obstacle::ObstacleField`)
+//! that block flow on fully covered pixels, zero solid-crossing advection rays,
+//! attenuate clamped RGB output across partially covered antialiased edges, and
+//! support outward push on appear plus `ExitEffect::{Pull, Release}` on clear.
 
 use wide::f32x8;
 
@@ -109,8 +110,9 @@ impl FluidSim {
 
     /// Spawns a single swirling coloured puff centered at display pixel `(x, y)`.
     pub fn add_puff_at(&mut self, x: usize, y: usize) {
-        let cx = (x.min(WIDTH - 1) + 1) as isize;
-        let cy = (y.min(HEIGHT - 1) + 1) as isize;
+        assert!(x < WIDTH && y < HEIGHT, "puff coordinate ({x}, {y}) out of bounds");
+        let cx = (x + 1) as isize;
+        let cy = (y + 1) as isize;
         self.puffs
             .emit_puff_at(cx, cy, &mut self.u0, &mut self.v0, &mut self.ink0, &self.obstacle);
     }
@@ -760,7 +762,7 @@ mod tests {
         sim.v.fill(0.0);
         for y in 18..46 {
             for x in 242..270 {
-                if mask[y * WIDTH + x] < 0.99 {
+                if mask[y * WIDTH + x] < crate::obstacle::SOLID_COVERAGE_MIN {
                     let idx = (y + 1) * NX + (x + 1);
                     sim.ink[1][idx] = 2.0;
                 }

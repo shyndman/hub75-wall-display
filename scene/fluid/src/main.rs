@@ -1,9 +1,10 @@
 //! Standalone 512×64 fluid Scene with QOI encoding, rigid text obstacles, local preview, and TCP streaming.
 //!
-//! Runs the SIMD fluid solver at 30 fps (two 60 Hz steps per frame), cycles
-//! centered Roboto Bold phrases as black rigid barriers that push fluid away on
-//! appearance and pull it back on disappearance, and encodes each RGB888 frame
-//! to QOI via `rapid-qoi` into a preallocated framed buffer.
+//! Runs the SIMD fluid solver at 30 fps (two 60 Hz steps per frame), primes each
+//! centered Roboto Bold phrase with centerline puffs 600 ms ahead, renders
+//! antialiased rigid text barriers that push fluid outward on appear and alternate
+//! between `ExitEffect::Pull` and `ExitEffect::Release` on exit, and encodes each
+//! RGB888 frame to QOI via `rapid-qoi` into a preallocated framed buffer.
 //!
 //! Usage:
 //! - `cargo run --release` — 512×64 local preview window at 30 fps (Esc or close to quit)
@@ -401,7 +402,7 @@ enum PhraseState {
 
 struct PhraseScheduler {
     rasterizer: TextRasterizer,
-    mask: Box<[f32; WIDTH * HEIGHT]>,
+    coverage: Box<[f32; WIDTH * HEIGHT]>,
     next_phrase: usize,
     next_exit: ExitEffect,
     state: PhraseState,
@@ -411,7 +412,7 @@ impl PhraseScheduler {
     fn new() -> Self {
         Self {
             rasterizer: TextRasterizer::new(),
-            mask: vec![0.0f32; WIDTH * HEIGHT]
+            coverage: vec![0.0f32; WIDTH * HEIGHT]
                 .into_boxed_slice()
                 .try_into()
                 .unwrap(),
@@ -426,14 +427,19 @@ impl PhraseScheduler {
     /// Advances the phrase timer by one output frame, priming the phrase's
     /// centerline with discrete puffs 600 ms before installing its rigid obstacle.
     fn tick(&mut self, sim: &mut FluidSim) {
-        match &mut self.state {
+        let expired = match &mut self.state {
             PhraseState::Waiting { frames_left }
             | PhraseState::Priming { frames_left, .. }
-            | PhraseState::Holding { frames_left }
-                if *frames_left > 0 =>
-            {
+            | PhraseState::Holding { frames_left } => {
                 *frames_left -= 1;
+                *frames_left == 0
             }
+        };
+        if !expired {
+            return;
+        }
+
+        match self.state {
             PhraseState::Holding { .. } => {
                 let exit = self.next_exit;
                 let (next_exit, label) = match exit {
@@ -444,20 +450,21 @@ impl PhraseScheduler {
                 println!("obstacle: clearing phrase ({label})");
                 sim.clear_obstacle(exit);
                 self.state = PhraseState::Waiting {
-                    frames_left: PHRASE_GAP_FRAMES.saturating_sub(PRIME_LEAD_FRAMES),
+                    frames_left: PHRASE_GAP_FRAMES - PRIME_LEAD_FRAMES,
                 };
             }
             PhraseState::Waiting { .. } => {
                 let phrase = TEST_PHRASES[self.next_phrase];
                 self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
-                if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.mask) {
-                    let span = bounds.max_x.saturating_sub(bounds.min_x);
-                    let count = (span / PRIME_PUFF_SPACING).max(1) + 1;
-                    for i in 0..count {
-                        let x = bounds.min_x + (span * i) / (count - 1);
+                if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.coverage) {
+                    let xs = bounds.centerline_xs(PRIME_PUFF_SPACING);
+                    for &x in &xs {
                         sim.add_puff_at(x, bounds.center_y);
                     }
-                    println!("obstacle: priming \"{phrase}\" with {count} centerline puffs");
+                    println!(
+                        "obstacle: priming \"{phrase}\" with {} centerline puffs",
+                        xs.len()
+                    );
                 }
                 self.state = PhraseState::Priming {
                     phrase,
@@ -465,9 +472,8 @@ impl PhraseScheduler {
                 };
             }
             PhraseState::Priming { phrase, .. } => {
-                let phrase = *phrase;
                 println!("obstacle: showing phrase \"{phrase}\" (pushing fluid outward)");
-                sim.set_obstacle(&self.mask);
+                sim.set_obstacle(&self.coverage);
                 self.state = PhraseState::Holding {
                     frames_left: PHRASE_HOLD_FRAMES,
                 };

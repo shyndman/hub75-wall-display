@@ -1,12 +1,12 @@
-//! Rigid obstacle occupancy masks and push/pull transition impulses for `FluidSim`.
+//! Rigid obstacle coverage masks, antialiased render openness, and push/pull transitions for `FluidSim`.
 //!
-//! Converts 512×64 boolean masks (such as rasterized text silhouettes) into
-//! branchless SIMD-friendly fluid/neighbor weights and computes multi-source
-//! BFS displacement fields whenever solid regions appear or vanish:
-//! - Newly solid cells push trapped ink onto adjacent fluid cells and launch a
-//!   decaying outward velocity + positive rim-divergence burst.
-//! - Vacated solid cells launch a decaying inward velocity halo plus a
-//!   centerline-sloping negative-divergence sink so surrounding ink rushes back in.
+//! Converts 512×64 per-pixel `0.0–1.0` coverage masks into branchless SIMD-friendly
+//! fluid/neighbor masks (fully covered cells act as rigid barriers; partially covered
+//! edge cells stay open fluid and attenuate rendered colour by `1.0 - coverage`):
+//! - Newly solid cells average trapped ink onto adjacent fluid cells and launch a
+//!   binomial-blurred outward gradient push plus open-rim positive divergence.
+//! - Cleared solid cells either launch a tight 3-pass binomial-blurred inward pull
+//!   (`ExitEffect::Pull`) or drop solidness with no impulse (`ExitEffect::Release`).
 
 use std::collections::VecDeque;
 
@@ -16,22 +16,24 @@ use crate::sim::{CELLS, HEIGHT, NX, NY, WIDTH, filled_field, zero_field};
 
 /// Coverage threshold at or above which a pixel becomes a solid physics barrier.
 /// Partially covered pixels remain open fluid and attenuate rendered colour instead.
-const SOLID_COVERAGE_MIN: f32 = 0.99;
+pub(crate) const SOLID_COVERAGE_MIN: f32 = 1.0 - 1e-4;
 
 /// Fraction of mean trapped ink displaced onto neighboring fluid cells when a solid appears.
 const INK_DISPLACE_KEEP: f32 = 0.85;
-/// Separable 3-tap box blur passes used to smooth the outward push gradient field.
+/// Separable `[0.25, 0.5, 0.25]` binomial blur passes for the outward push gradient field.
 const PUSH_BLUR_PASSES: usize = 5;
 /// Multiplier converting the blurred solid gradient into outward push velocity.
 const PUSH_GRADIENT_SPEED: f32 = 18.0;
-/// Positive divergence source on open rim cells (`>= 3` fluid neighbors) during appear bursts.
+/// Positive divergence source on open rim cells during appear bursts.
 const PUSH_DIVERGENCE: f32 = 0.02;
+/// Minimum fluid 4-neighbors required for a cell to receive open-rim push divergence.
+const OPEN_RIM_MIN_FLUID_NEIGHBORS: f32 = 3.0;
 /// Minimum blurred solid density at an open fluid cell to receive rim push divergence.
 const PUSH_RIM_DENSITY_MIN: f32 = 0.15;
 /// Number of 60 Hz steps over which the outward push burst decays.
 const PUSH_STEPS: u32 = 6;
 
-/// Separable 3-tap box blur passes used for the tight local inward pull field.
+/// Separable `[0.25, 0.5, 0.25]` binomial blur passes for the tight local inward pull field.
 const PULL_BLUR_PASSES: usize = 3;
 /// Multiplier converting the blurred vacated gradient into inward pull velocity.
 const PULL_GRADIENT_SPEED: f32 = 24.0;
@@ -329,7 +331,9 @@ impl ObstacleField {
                     + new_fluid[idx + 1]
                     + new_fluid[idx - NX]
                     + new_fluid[idx + NX];
-                if fluid_neighbors >= 3.0 && density[idx] >= PUSH_RIM_DENSITY_MIN {
+                if fluid_neighbors >= OPEN_RIM_MIN_FLUID_NEIGHBORS
+                    && density[idx] >= PUSH_RIM_DENSITY_MIN
+                {
                     self.impulse_div[idx] += PUSH_DIVERGENCE * density[idx];
                 }
             }
@@ -399,7 +403,7 @@ fn displace_trapped_ink(
             let idx = row + i;
             let target = nearest_fluid[idx];
             if newly_solid[idx] && target != usize::MAX {
-                counts[target] = counts[target].saturating_add(1);
+                counts[target] += 1;
                 for c in 0..3 {
                     sum[c][target] += ink[c][idx];
                 }
@@ -417,8 +421,8 @@ fn displace_trapped_ink(
     }
 }
 
-/// Applies `passes` iterations of a separable `[0.25, 0.5, 0.25]` blur to a
-/// binary cell mask so its negative gradient forms a smooth outward push field.
+/// Applies `passes` iterations of a separable `[0.25, 0.5, 0.25]` binomial blur
+/// to a binary cell mask so its gradient forms a smooth push or pull field.
 fn blur_mask(mask: &[bool], passes: usize) -> Vec<f32> {
     let mut a: Vec<f32> = mask.iter().map(|&s| if s { 1.0 } else { 0.0 }).collect();
     let mut b = vec![0.0f32; CELLS];

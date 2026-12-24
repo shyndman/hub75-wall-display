@@ -30,6 +30,21 @@ pub struct TextBounds {
     pub center_y: usize,
 }
 
+impl TextBounds {
+    /// Returns evenly spaced x-coordinates spanning `min_x..=max_x` at roughly
+    /// `spacing` pixels apart (returning a single midpoint when `min_x == max_x`).
+    pub fn centerline_xs(&self, spacing: usize) -> Vec<usize> {
+        let span = self.max_x - self.min_x;
+        if span == 0 {
+            return vec![self.min_x];
+        }
+        let intervals = (span / spacing).max(1);
+        (0..=intervals)
+            .map(|i| self.min_x + (span * i) / intervals)
+            .collect()
+    }
+}
+
 /// Rasterizes centered strings using the embedded Roboto Bold font into a coverage mask.
 pub struct TextRasterizer {
     font: FontRef<'static>,
@@ -159,7 +174,7 @@ mod tests {
                     max_x = max_x.max(x);
                     min_y = min_y.min(y);
                     max_y = max_y.max(y);
-                    if c >= 0.99 {
+                    if c >= crate::obstacle::SOLID_COVERAGE_MIN {
                         full_count += 1;
                     } else {
                         partial_count += 1;

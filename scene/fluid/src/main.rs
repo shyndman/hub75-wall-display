@@ -455,21 +455,22 @@ impl PhraseScheduler {
                 self.state = PhraseState::Priming { phrase, frames_left: PRIME_LEAD_FRAMES };
             }
             PhraseState::Priming { phrase, .. } => {
-                println!("obstacle: showing phrase \"{phrase}\" (pushing fluid outward)");
-                if self.mask.has_normals {
-                    sim.set_obstacle_with_normals(
-                        &self.mask.coverage,
-                        &self.mask.normal_x,
-                        &self.mask.normal_y,
-                    );
+                let normals_source = if self.mask.normals().is_some() {
+                    "precomputed curve normals"
                 } else {
-                    sim.set_obstacle(&self.mask.coverage);
-                }
+                    "coverage-gradient fallback"
+                };
+                println!(
+                    "obstacle: showing phrase \"{phrase}\" (pushing fluid outward via {normals_source})"
+                );
+                sim.set_obstacle_mask(&self.mask);
                 self.state = PhraseState::Holding { frames_left: PHRASE_HOLD_FRAMES };
             }
         }
     }
 
+    /// Rasterizes `phrase` into `self.mask` and emits vertically jittered priming
+    /// puffs along its horizontal centerline so ink is present before the obstacle appears.
     fn prime_phrase(&mut self, phrase: &str, sim: &mut FluidSim) {
         if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.mask) {
             let xs = bounds.centerline_xs(PRIME_PUFF_SPACING);

@@ -26,6 +26,13 @@ const HALO_PAD: isize = 6;
 const NORMAL_SIGMA: f32 = 1.8;
 /// Maximum flattened chord length (in pixels) when subdividing Bézier curves.
 const CHORD_MAX_PX: f32 = 0.5;
+/// Minimum chord length (in pixels) below which degenerate line segments are skipped.
+const MIN_CHORD_LEN: f32 = 1e-4;
+/// Minimum and maximum subdivision steps when flattening quadratic/cubic Bézier curves.
+const CURVE_STEPS_MIN: f32 = 2.0;
+const CURVE_STEPS_MAX: f32 = 64.0;
+/// Quantization scale mapping unit-range `[-1.0, 1.0]` normal components into `i8`.
+const NORMAL_QUANT_SCALE: f32 = 127.0;
 /// Header bytes per glyph entry: `(w: u16, h: u16, offset: u32)`.
 const HEADER_ENTRY_BYTES: usize = 8;
 
@@ -68,12 +75,16 @@ fn main() {
         "const TARGET_PX_HEIGHT: f32 = {TARGET_PX_HEIGHT:.1};\n\
          const NORMAL_HALO_PAD: isize = {HALO_PAD};\n\
          const NORMAL_ASCII_FIRST: u8 = {ASCII_FIRST};\n\
-         const NORMAL_ASCII_COUNT: usize = {ASCII_COUNT};\n"
+         const NORMAL_ASCII_COUNT: usize = {ASCII_COUNT};\n\
+         const NORMAL_HEADER_ENTRY_BYTES: usize = {HEADER_ENTRY_BYTES};\n\
+         const NORMAL_QUANT_SCALE: f32 = {NORMAL_QUANT_SCALE:.1};\n"
     );
     fs::write(out_path.join("glyph_normals_consts.rs"), consts)
         .expect("write glyph_normals_consts.rs");
 }
 
+/// Builds one glyph's padded outward-normal tile by flattening its TrueType
+/// outline curves, integrating Gaussian-weighted normals, and quantizing to `i8`.
 fn build_glyph_tile(
     font: &FontRef<'_>,
     ch: char,
@@ -114,8 +125,8 @@ fn build_glyph_tile(
         .zip(&ny)
         .flat_map(|(&x, &y)| {
             [
-                (x.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8,
-                (y.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8,
+                (x.clamp(-1.0, 1.0) * NORMAL_QUANT_SCALE).round() as i8 as u8,
+                (y.clamp(-1.0, 1.0) * NORMAL_QUANT_SCALE).round() as i8 as u8,
             ]
         })
         .collect();
@@ -176,6 +187,8 @@ fn splat_chords(
     }
 }
 
+/// Subdivides one TrueType outline segment (line, quadratic, or cubic Bézier)
+/// into pixel-space chords of at most `CHORD_MAX_PX` length.
 fn flatten_curve(
     curve: &OutlineCurve,
     to_px: impl Fn(Point) -> Point,
@@ -194,14 +207,14 @@ fn flatten_curve(
         OutlineCurve::Line(p0, p1) => {
             let (a, b) = (to_px(p0), to_px(p1));
             let len = dist(a, b);
-            if len > 1e-4 {
+            if len > MIN_CHORD_LEN {
                 let steps = (len / CHORD_MAX_PX).ceil().max(1.0) as usize;
                 emit(a, steps, &|t| point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
             }
         }
         OutlineCurve::Quad(p0, p1, p2) => {
             let (a, b, c) = (to_px(p0), to_px(p1), to_px(p2));
-            let steps = ((dist(a, b) + dist(b, c)) / CHORD_MAX_PX).ceil().clamp(2.0, 64.0) as usize;
+            let steps = curve_steps(dist(a, b) + dist(b, c));
             emit(a, steps, &|t| {
                 let u = 1.0 - t;
                 point(
@@ -212,8 +225,7 @@ fn flatten_curve(
         }
         OutlineCurve::Cubic(p0, p1, p2, p3) => {
             let (a, b, c, d) = (to_px(p0), to_px(p1), to_px(p2), to_px(p3));
-            let poly_len = dist(a, b) + dist(b, c) + dist(c, d);
-            let steps = (poly_len / CHORD_MAX_PX).ceil().clamp(2.0, 64.0) as usize;
+            let steps = curve_steps(dist(a, b) + dist(b, c) + dist(c, d));
             emit(a, steps, &|t| {
                 let u = 1.0 - t;
                 point(
@@ -229,6 +241,10 @@ fn flatten_curve(
             });
         }
     }
+}
+
+fn curve_steps(poly_len: f32) -> usize {
+    (poly_len / CHORD_MAX_PX).ceil().clamp(CURVE_STEPS_MIN, CURVE_STEPS_MAX) as usize
 }
 
 fn dist(a: Point, b: Point) -> f32 {

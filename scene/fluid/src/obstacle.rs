@@ -8,14 +8,16 @@
 //! - Newly solid cells average trapped ink onto adjacent fluid cells and launch a
 //!   smooth outward push along the precomputed curve normals (or blurred
 //!   continuous coverage gradient when no vector normals are supplied).
-//! - Cleared solid cells either pull fluid inward along the negated active
-//!   normals (`ExitEffect::Pull`) or drop solidness passively (`ExitEffect::Release`).
+//! - Cleared solid cells either pull fluid inward along the gradient of a
+//!   tightly blurred vacated mask (`ExitEffect::Pull`) or drop solidness
+//!   passively (`ExitEffect::Release`).
 
 use std::collections::VecDeque;
 
 use wide::f32x8;
 
 use crate::sim::{CELLS, HEIGHT, NX, NY, WIDTH, filled_field, zero_field};
+use crate::text::NormalField;
 
 /// Coverage threshold at or above which a pixel becomes a solid physics barrier.
 /// Partially covered pixels remain open fluid and attenuate rendered colour instead.
@@ -27,9 +29,13 @@ const INK_DISPLACE_KEEP: f32 = 0.85;
 const PUSH_NORMAL_SPEED: f32 = 4.5;
 /// Number of 60 Hz steps over which the outward push burst decays.
 const PUSH_STEPS: u32 = 6;
+/// Minimum blurred `newly_solid` density required to apply push on direct obstacle replacement.
+const PUSH_NEW_HALO_MIN: f32 = 1e-4;
 
-/// Multiplier converting unit-scale negated normals into inward pull velocity.
-const PULL_NORMAL_SPEED: f32 = 6.5;
+/// Separable `[0.25, 0.5, 0.25]` binomial blur passes for the tight local inward pull field.
+const PULL_BLUR_PASSES: usize = 3;
+/// Multiplier converting the blurred vacated gradient into inward pull velocity.
+const PULL_GRADIENT_SPEED: f32 = 24.0;
 /// Subtle negative divergence inside vacated cells so opposing stroke rims meet cleanly.
 const PULL_SINK_DIVERGENCE: f32 = 0.008;
 /// Number of 60 Hz steps over which the local inward pull burst decays.
@@ -58,6 +64,11 @@ struct MaskDiff {
     has_solid: bool,
 }
 
+struct PaddedNormals {
+    u: Box<[f32; CELLS]>,
+    v: Box<[f32; CELLS]>,
+}
+
 /// Rigid obstacle masks, antialiased render openness, and active push/pull impulses.
 pub(crate) struct ObstacleField {
     /// `1.0` for fluid cells (and outer border), `0.0` for interior rigid obstacles.
@@ -68,9 +79,6 @@ pub(crate) struct ObstacleField {
     pub(crate) inv_fluid_neighbors: Box<[f32; CELLS]>,
     /// Whether any interior cell is currently solid.
     pub(crate) has_solid: bool,
-    /// Outward normal field of the currently installed obstacle (negated on `ExitEffect::Pull`).
-    active_normal_u: Box<[f32; CELLS]>,
-    active_normal_v: Box<[f32; CELLS]>,
     /// Active velocity & divergence impulse fields for obstacle appear/vanish bursts.
     pub(crate) impulse_u: Box<[f32; CELLS]>,
     pub(crate) impulse_v: Box<[f32; CELLS]>,
@@ -87,8 +95,6 @@ impl ObstacleField {
             render_open: filled_field(1.0),
             inv_fluid_neighbors: filled_field(0.25),
             has_solid: false,
-            active_normal_u: zero_field(),
-            active_normal_v: zero_field(),
             impulse_u: zero_field(),
             impulse_v: zero_field(),
             impulse_div: zero_field(),
@@ -181,18 +187,15 @@ impl ObstacleField {
     pub(crate) fn set_mask(
         &mut self,
         coverage: &[f32; WIDTH * HEIGHT],
-        normals: Option<(&[f32; WIDTH * HEIGHT], &[f32; WIDTH * HEIGHT])>,
+        normals: Option<&NormalField>,
         u: &mut [f32; CELLS],
         v: &mut [f32; CELLS],
         ink: &mut [Box<[f32; CELLS]>; 3],
     ) {
         let diff = self.diff_mask(coverage);
-        let (next_nu, next_nv) = match normals {
-            Some((nx, ny)) => pad_normal_field(nx, ny),
-            None => coverage_normals(coverage),
-        };
         let has_new = diff.newly_solid.iter().any(|&s| s);
         let has_vacated = diff.vacated.iter().any(|&s| s);
+        let was_solid = self.has_solid;
 
         if has_new {
             displace_trapped_ink(&diff.newly_solid, &diff.new_fluid, ink);
@@ -204,22 +207,23 @@ impl ObstacleField {
             self.start_burst(PULL_STEPS);
         }
         if has_new {
-            self.add_push_impulse(&next_nu, &next_nv, &diff.new_fluid);
+            let next_normals = match normals {
+                Some(n) => pad_normal_field(n),
+                None => coverage_normals(coverage),
+            };
+            let new_halo = was_solid.then(|| blur_bool_mask(&diff.newly_solid, FALLBACK_BLUR_PASSES));
+            self.add_push_impulse(&next_normals, &diff.new_fluid, new_halo.as_deref());
             self.start_burst(PUSH_STEPS.max(self.impulse_steps_total));
         }
 
-        self.active_normal_u = next_nu;
-        self.active_normal_v = next_nv;
         self.install_mask(diff.new_fluid, diff.new_open, diff.has_solid, u, v, ink);
     }
 
     /// Removes any active rigid obstacle, either pulling fluid inward along the
-    /// negated active normals (`ExitEffect::Pull`) or passively opening (`Release`).
+    /// blurred vacated gradient (`ExitEffect::Pull`) or passively opening (`Release`).
     pub(crate) fn clear(&mut self, exit: ExitEffect) {
         self.render_open.fill(1.0);
         if !self.has_solid {
-            self.active_normal_u.fill(0.0);
-            self.active_normal_v.fill(0.0);
             return;
         }
 
@@ -232,11 +236,11 @@ impl ObstacleField {
 
         self.fluid_mask.fill(1.0);
         self.inv_fluid_neighbors.fill(0.25);
-        self.active_normal_u.fill(0.0);
-        self.active_normal_v.fill(0.0);
         self.has_solid = false;
     }
 
+    /// Diffs `coverage` against the currently installed `fluid_mask`, computing the
+    /// next fluid/render-openness fields plus `newly_solid` and `vacated` masks.
     fn diff_mask(&self, coverage: &[f32; WIDTH * HEIGHT]) -> MaskDiff {
         let mut new_fluid = filled_field(1.0);
         let mut new_open = filled_field(1.0);
@@ -274,6 +278,8 @@ impl ObstacleField {
         }
     }
 
+    /// Installs `new_fluid` and `new_open`, zeroes velocity and ink inside solid
+    /// cells, and recomputes `inv_fluid_neighbors` for Neumann pressure relaxation.
     fn install_mask(
         &mut self,
         new_fluid: Box<[f32; CELLS]>,
@@ -328,73 +334,105 @@ impl ObstacleField {
         self.impulse_steps_left = steps;
     }
 
-    /// Launches a smooth outward push impulse along `(nu, nv)` on open fluid cells.
+    /// Launches a smooth outward push impulse along `normals` on open fluid cells.
+    /// When replacing an active obstacle (`new_halo` is `Some`), restricts the push
+    /// to cells within the blurred `newly_solid` halo so unchanged edges stay quiet.
     fn add_push_impulse(
         &mut self,
-        nu: &[f32; CELLS],
-        nv: &[f32; CELLS],
+        normals: &PaddedNormals,
         new_fluid: &[f32; CELLS],
+        new_halo: Option<&[f32]>,
     ) {
         for j in 1..NY - 1 {
             let row = j * NX;
             for i in 1..NX - 1 {
                 let idx = row + i;
-                if is_fluid_cell(new_fluid[idx]) {
-                    self.impulse_u[idx] += nu[idx] * PUSH_NORMAL_SPEED;
-                    self.impulse_v[idx] += nv[idx] * PUSH_NORMAL_SPEED;
+                let in_halo = new_halo.is_none_or(|h| h[idx] > PUSH_NEW_HALO_MIN);
+                if is_fluid_cell(new_fluid[idx]) && in_halo {
+                    self.impulse_u[idx] += normals.u[idx] * PUSH_NORMAL_SPEED;
+                    self.impulse_v[idx] += normals.v[idx] * PUSH_NORMAL_SPEED;
                 }
             }
         }
     }
 
-    /// Launches a tight local inward pull impulse along the negated active normals
-    /// plus a subtle sink inside `vacated` cells so fluid meets on the stroke skeleton.
+    /// Builds a tight local inward pull velocity field from the positive gradient
+    /// of a 3-pass blurred `vacated` mask so fluid snaps perpendicularly onto each
+    /// letter's stroke skeleton instead of collapsing the whole row horizontally.
     fn add_pull_impulse(&mut self, vacated: &[bool]) {
+        let density = blur_bool_mask(vacated, PULL_BLUR_PASSES);
+
         for j in 1..NY - 1 {
             let row = j * NX;
             for i in 1..NX - 1 {
                 let idx = row + i;
-                self.impulse_u[idx] -= self.active_normal_u[idx] * PULL_NORMAL_SPEED;
-                self.impulse_v[idx] -= self.active_normal_v[idx] * PULL_NORMAL_SPEED;
+                let gx = 0.5 * (density[idx + 1] - density[idx - 1]);
+                let gy = 0.5 * (density[idx + NX] - density[idx - NX]);
+                self.impulse_u[idx] += gx * PULL_GRADIENT_SPEED;
+                self.impulse_v[idx] += gy * PULL_GRADIENT_SPEED;
+
                 if vacated[idx] {
-                    self.impulse_div[idx] -= PULL_SINK_DIVERGENCE;
+                    self.impulse_div[idx] -= PULL_SINK_DIVERGENCE * density[idx];
                 }
             }
         }
     }
 }
 
-/// Copies a 512×64 normal pair into the padded `514×66` simulation grid layout.
-fn pad_normal_field(
-    nx: &[f32; WIDTH * HEIGHT],
-    ny: &[f32; WIDTH * HEIGHT],
-) -> (Box<[f32; CELLS]>, Box<[f32; CELLS]>) {
-    let mut nu = zero_field();
-    let mut nv = zero_field();
+/// Copies a 512×64 `NormalField` into the padded `514×66` simulation grid layout.
+fn pad_normal_field(normals: &NormalField) -> PaddedNormals {
+    let mut u = zero_field();
+    let mut v = zero_field();
     for y in 0..HEIGHT {
         let src = y * WIDTH;
         let dst = (y + 1) * NX + 1;
-        nu[dst..dst + WIDTH].copy_from_slice(&nx[src..src + WIDTH]);
-        nv[dst..dst + WIDTH].copy_from_slice(&ny[src..src + WIDTH]);
+        u[dst..dst + WIDTH].copy_from_slice(&normals.x[src..src + WIDTH]);
+        v[dst..dst + WIDTH].copy_from_slice(&normals.y[src..src + WIDTH]);
     }
-    (nu, nv)
+    PaddedNormals { u, v }
 }
 
 /// Derives smooth unit-scale outward normals from continuous `0.0..=1.0` coverage
 /// via a 5-pass separable `[0.25, 0.5, 0.25]` binomial blur (fallback when
 /// precomputed glyph curve normals are unavailable).
-fn coverage_normals(coverage: &[f32; WIDTH * HEIGHT]) -> (Box<[f32; CELLS]>, Box<[f32; CELLS]>) {
-    let mut a = vec![0.0f32; CELLS];
-    let mut b = vec![0.0f32; CELLS];
+fn coverage_normals(coverage: &[f32; WIDTH * HEIGHT]) -> PaddedNormals {
+    let mut field = vec![0.0f32; CELLS];
     for y in 0..HEIGHT {
         let src = y * WIDTH;
         let dst = (y + 1) * NX + 1;
         for x in 0..WIDTH {
-            a[dst + x] = coverage[src + x].clamp(0.0, 1.0);
+            field[dst + x] = coverage[src + x].clamp(0.0, 1.0);
         }
     }
+    blur_field_in_place(&mut field, FALLBACK_BLUR_PASSES);
 
-    for _ in 0..FALLBACK_BLUR_PASSES {
+    let mut u = zero_field();
+    let mut v = zero_field();
+    let scale = 0.5 * FALLBACK_GRADIENT_GAIN;
+    for j in 1..NY - 1 {
+        let row = j * NX;
+        for i in 1..NX - 1 {
+            let idx = row + i;
+            u[idx] = (field[idx - 1] - field[idx + 1]) * scale;
+            v[idx] = (field[idx - NX] - field[idx + NX]) * scale;
+        }
+    }
+    PaddedNormals { u, v }
+}
+
+/// Converts a boolean grid mask to `0.0`/`1.0` and applies `passes` separable
+/// `[0.25, 0.5, 0.25]` binomial blur passes.
+fn blur_bool_mask(mask: &[bool], passes: usize) -> Vec<f32> {
+    let mut field: Vec<f32> = mask.iter().map(|&m| if m { 1.0 } else { 0.0 }).collect();
+    blur_field_in_place(&mut field, passes);
+    field
+}
+
+/// Applies `passes` iterations of a separable `[0.25, 0.5, 0.25]` binomial blur
+/// across the interior of a `CELLS`-sized grid.
+fn blur_field_in_place(a: &mut [f32], passes: usize) {
+    let mut b = vec![0.0f32; CELLS];
+    for _ in 0..passes {
         for j in 1..NY - 1 {
             let row = j * NX;
             for i in 1..NX - 1 {
@@ -410,19 +448,6 @@ fn coverage_normals(coverage: &[f32; WIDTH * HEIGHT]) -> (Box<[f32; CELLS]>, Box
             }
         }
     }
-
-    let mut nu = zero_field();
-    let mut nv = zero_field();
-    let scale = 0.5 * FALLBACK_GRADIENT_GAIN;
-    for j in 1..NY - 1 {
-        let row = j * NX;
-        for i in 1..NX - 1 {
-            let idx = row + i;
-            nu[idx] = (a[idx - 1] - a[idx + 1]) * scale;
-            nv[idx] = (a[idx - NX] - a[idx + NX]) * scale;
-        }
-    }
-    (nu, nv)
 }
 
 /// Transfers ink trapped inside `newly_solid` cells onto each cell's nearest

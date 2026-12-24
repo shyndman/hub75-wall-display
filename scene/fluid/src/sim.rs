@@ -120,22 +120,18 @@ impl FluidSim {
 
     /// Installs a 512×64 obstacle coverage mask (`0.0..=1.0`), deriving smooth
     /// push/pull normals from a blurred copy of the continuous coverage.
+    #[cfg(test)]
     pub fn set_obstacle(&mut self, coverage: &[f32; WIDTH * HEIGHT]) {
         self.obstacle
             .set_mask(coverage, None, &mut self.u, &mut self.v, &mut self.ink);
     }
 
-    /// Installs a 512×64 obstacle coverage mask alongside precomputed outward
-    /// vector-curve normals `(normal_x, normal_y)` from `TextRasterizer`.
-    pub fn set_obstacle_with_normals(
-        &mut self,
-        coverage: &[f32; WIDTH * HEIGHT],
-        normal_x: &[f32; WIDTH * HEIGHT],
-        normal_y: &[f32; WIDTH * HEIGHT],
-    ) {
+    /// Installs a 512×64 `TextMask` obstacle, using its precomputed vector-curve
+    /// outward normals when available and falling back to the blurred coverage gradient.
+    pub fn set_obstacle_mask(&mut self, mask: &crate::text::TextMask) {
         self.obstacle.set_mask(
-            coverage,
-            Some((normal_x, normal_y)),
+            &mask.coverage,
+            mask.normals(),
             &mut self.u,
             &mut self.v,
             &mut self.ink,
@@ -349,6 +345,13 @@ fn advect_and_fade_ink(
     }
 }
 
+/// Minimum fluid-corner bilinear weight sum before falling back to the cell's own ink.
+const MIN_BILINEAR_WEIGHT: f32 = 1e-4;
+
+/// Masked 3-channel ink advection used when rigid obstacles are active: clamps
+/// backtrace rays to the fluid side of walls and normalizes bilinear weights over
+/// fluid corners only so fluid pushing away from edges never pulls black void out
+/// of adjacent solid cells.
 fn advect_ink_masked(
     ink: &mut [Box<[f32; CELLS]>; 3],
     ink0: &[Box<[f32; CELLS]>; 3],
@@ -359,7 +362,7 @@ fn advect_ink_masked(
     vfade: f32x8,
 ) {
     let fluid: &[f32] = &*obstacle.fluid_mask;
-    let eps = f32x8::splat(1e-4);
+    let eps = f32x8::splat(MIN_BILINEAR_WEIGHT);
     let one = f32x8::splat(1.0);
 
     for j in 1..NY - 1 {
@@ -662,7 +665,7 @@ mod tests {
         let mut mask = crate::text::TextMask::new();
         rasterizer.rasterize_centered("NMWYXU", &mut mask);
 
-        sim.set_obstacle_with_normals(&mask.coverage, &mask.normal_x, &mask.normal_y);
+        sim.set_obstacle_mask(&mask);
 
         // Averaged ink displacement should cap any V-crotch rim cell below 2.0
         // (initial 1.0 + at most 0.85 mean trapped ink), never a 20x spike.
@@ -719,9 +722,9 @@ mod tests {
         let rasterizer = crate::text::TextRasterizer::new();
         let mut mask = crate::text::TextMask::new();
         rasterizer.rasterize_centered("Washer's Done!", &mut mask);
-        assert!(mask.has_normals);
+        assert!(mask.normals().is_some());
 
-        sim.set_obstacle_with_normals(&mask.coverage, &mask.normal_x, &mask.normal_y);
+        sim.set_obstacle_mask(&mask);
         for _ in 0..15 {
             sim.step();
         }
@@ -798,6 +801,33 @@ mod tests {
         let left_of_first = (32 + 1) * NX + (97 + 1);
         assert!(sim.u[right_of_first] < 0.0, "expected inward pull on vacated right edge");
         assert!(sim.u[left_of_first] > 0.0, "expected inward pull on vacated left edge");
+    }
+
+    #[test]
+    fn direct_obstacle_replacement_leaves_unchanged_edges_quiet() {
+        let mut sim = FluidSim::new(29);
+        sim.puffs.delay_next_puff(10_000.0);
+
+        let left_block = rect_mask(100, 20, 120, 44);
+        let mut both_blocks = left_block.clone();
+        let right_block = rect_mask(380, 20, 400, 44);
+        for (dst, &src) in both_blocks.iter_mut().zip(right_block.iter()) {
+            *dst = dst.max(src);
+        }
+
+        sim.set_obstacle(&left_block);
+        sim.u.fill(0.0);
+        sim.v.fill(0.0);
+        // Add a disjoint second block without clearing the first; the unchanged
+        // first block's edges should receive neither pull nor push impulse.
+        sim.set_obstacle(&both_blocks);
+
+        let beside_unchanged = (32 + 1) * NX + (122 + 1);
+        assert_eq!(sim.obstacle.impulse_u[beside_unchanged], 0.0);
+        assert_eq!(sim.obstacle.impulse_v[beside_unchanged], 0.0);
+
+        let beside_new = (32 + 1) * NX + (402 + 1);
+        assert!(sim.obstacle.impulse_u[beside_new] > 0.0, "expected outward push on newly added block");
     }
 
     #[test]

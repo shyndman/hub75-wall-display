@@ -20,32 +20,52 @@ static GLYPH_NORMALS_BIN: &[u8] =
 const HORIZ_MARGIN: f32 = 16.0;
 /// Minimum fluid channel kept clear on the top and bottom edges.
 const VERT_MARGIN: f32 = 4.0;
-/// Header bytes per glyph entry in `GLYPH_NORMALS_BIN`: `(w: u16, h: u16, offset: u32)`.
-const NORMAL_HEADER_ENTRY_BYTES: usize = 8;
 const NORMAL_PAYLOAD_START: usize = NORMAL_ASCII_COUNT * NORMAL_HEADER_ENTRY_BYTES;
-const INV_127: f32 = 1.0 / 127.0;
+const INV_NORMAL_QUANT_SCALE: f32 = 1.0 / NORMAL_QUANT_SCALE;
 
 /// Pixel bounding span of a rasterized phrase in 512×64 display coordinates.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TextBounds {
+    /// Leftmost inked pixel column.
     pub min_x: usize,
+    /// Rightmost inked pixel column.
     pub max_x: usize,
+    /// Vertical midpoint of the inked phrase.
     pub center_y: usize,
 }
 
 impl TextBounds {
-    /// Returns evenly spaced x-coordinates centered along `[min_x, max_x]` at
-    /// approximately `spacing` pixels apart (always at least one coordinate).
+    /// Returns evenly spaced x-coordinates spanning `min_x..=max_x` at roughly
+    /// `spacing` pixels apart (returning a single midpoint when `min_x == max_x`).
     pub fn centerline_xs(&self, spacing: usize) -> Vec<usize> {
         let span = self.max_x.saturating_sub(self.min_x);
-        let count = (span / spacing.max(1)).max(1);
-        let step = span as f32 / count as f32;
-        (0..count)
-            .map(|i| {
-                let x = self.min_x as f32 + (i as f32 + 0.5) * step;
-                (x.round() as usize).clamp(self.min_x, self.max_x)
-            })
+        if span == 0 {
+            return vec![self.min_x];
+        }
+        let intervals = (span / spacing.max(1)).max(1);
+        (0..=intervals)
+            .map(|i| self.min_x + (span * i) / intervals)
             .collect()
+    }
+}
+
+/// Display-sized 512×64 outward normal vector field `(x, y)`.
+pub struct NormalField {
+    /// Outward X normal component per display pixel.
+    pub x: Box<[f32; WIDTH * HEIGHT]>,
+    /// Outward Y normal component per display pixel.
+    pub y: Box<[f32; WIDTH * HEIGHT]>,
+}
+
+impl NormalField {
+    fn new() -> Self {
+        let alloc = || vec![0.0f32; WIDTH * HEIGHT].into_boxed_slice().try_into().unwrap();
+        Self { x: alloc(), y: alloc() }
+    }
+
+    fn clear(&mut self) {
+        self.x.fill(0.0);
+        self.y.fill(0.0);
     }
 }
 
@@ -53,24 +73,26 @@ impl TextBounds {
 pub struct TextMask {
     /// Per-pixel glyph coverage in `0.0..=1.0`.
     pub coverage: Box<[f32; WIDTH * HEIGHT]>,
-    /// Precomputed smooth outward X normal field (valid when `has_normals` is `true`).
-    pub normal_x: Box<[f32; WIDTH * HEIGHT]>,
-    /// Precomputed smooth outward Y normal field (valid when `has_normals` is `true`).
-    pub normal_y: Box<[f32; WIDTH * HEIGHT]>,
-    /// `true` when `normal_x`/`normal_y` were stamped from precomputed vector-curve tiles.
-    pub has_normals: bool,
+    normals: NormalField,
+    has_normals: bool,
 }
 
 impl TextMask {
     /// Allocates zeroed coverage and normal buffers for the 512×64 display.
     pub fn new() -> Self {
-        let alloc = || vec![0.0f32; WIDTH * HEIGHT].into_boxed_slice().try_into().unwrap();
+        let coverage = vec![0.0f32; WIDTH * HEIGHT].into_boxed_slice().try_into().unwrap();
         Self {
-            coverage: alloc(),
-            normal_x: alloc(),
-            normal_y: alloc(),
+            coverage,
+            normals: NormalField::new(),
             has_normals: false,
         }
+    }
+
+    /// Returns the precomputed vector-curve outward normal field when available
+    /// for the last rasterized phrase, or `None` when the coverage-gradient
+    /// fallback should be used (e.g. shrunk phrases or non-ASCII glyphs).
+    pub fn normals(&self) -> Option<&NormalField> {
+        self.has_normals.then_some(&self.normals)
     }
 }
 
@@ -91,30 +113,28 @@ impl TextRasterizer {
     /// precomputed vector-curve outward normals summed across glyphs.
     pub fn rasterize_centered(&self, text: &str, mask: &mut TextMask) -> Option<TextBounds> {
         mask.coverage.fill(0.0);
-        mask.normal_x.fill(0.0);
-        mask.normal_y.fill(0.0);
+        mask.normals.clear();
         mask.has_normals = false;
 
-        let (mut outlined, mut bounds) = self.layout_glyphs(text, TARGET_PX_HEIGHT);
+        let (mut outlined, mut bounds) = self.layout_glyphs(text, TARGET_PX_HEIGHT, true);
         let b = bounds?;
 
         let max_w = WIDTH as f32 - 2.0 * HORIZ_MARGIN;
         let max_h = HEIGHT as f32 - 2.0 * VERT_MARGIN;
-        let shrink = (max_w / b.width().max(1.0)).min(max_h / b.height().max(1.0));
-        if shrink < 1.0 {
-            (outlined, bounds) = self.layout_glyphs(text, TARGET_PX_HEIGHT * shrink);
+        let scale = (max_w / b.width().max(1.0)).min(max_h / b.height().max(1.0));
+        if scale < 1.0 {
+            (outlined, bounds) = self.layout_glyphs(text, TARGET_PX_HEIGHT * scale, false);
         }
 
         let b = bounds?;
         let shift_x = ((WIDTH as f32 - b.width()) * 0.5 - b.min.x).round() as isize;
         let shift_y = ((HEIGHT as f32 - b.height()) * 0.5 - b.min.y).round() as isize;
-        let stamp_precomputed = shrink >= 1.0
-            && outlined
-                .iter()
-                .all(|(ch, _)| precomputed_tile(*ch).is_some());
+        let tiles: Option<Vec<PrecomputedTile<'static>>> = (scale >= 1.0)
+            .then(|| outlined.iter().map(|(ch, _)| precomputed_tile(*ch)).collect())
+            .flatten();
 
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (WIDTH, 0, HEIGHT, 0);
-        for (ch, glyph) in outlined {
+        for (i, (_, glyph)) in outlined.into_iter().enumerate() {
             let gb = glyph.px_bounds();
             let (ox, oy) = (gb.min.x as isize + shift_x, gb.min.y as isize + shift_y);
             glyph.draw(|gx, gy, c| {
@@ -128,11 +148,11 @@ impl TextRasterizer {
                     (min_y, max_y) = (min_y.min(yu), max_y.max(yu));
                 }
             });
-            if stamp_precomputed && let Some(tile) = precomputed_tile(ch) {
-                stamp_normal_tile(tile, ox, oy, &mut mask.normal_x, &mut mask.normal_y);
+            if let Some(tiles) = &tiles {
+                stamp_normal_tile(tiles[i], ox, oy, &mut mask.normals);
             }
         }
-        mask.has_normals = stamp_precomputed;
+        mask.has_normals = tiles.is_some();
 
         (min_x <= max_x).then_some(TextBounds {
             min_x,
@@ -143,14 +163,21 @@ impl TextRasterizer {
 
     /// Lays out `text` at `scale_px` with kerning and returns the outlined glyphs
     /// alongside their tight combined inked bounding box, or `None` if blank.
+    /// When `snap_to_pixels` is `true`, glyph origins are rounded to integer pixels
+    /// so runtime outlines align exactly with the `(0, 0)` origin baked in `build.rs`.
     fn layout_glyphs(
         &self,
         text: &str,
         scale_px: f32,
+        snap_to_pixels: bool,
     ) -> (Vec<(char, ab_glyph::OutlinedGlyph)>, Option<Rect>) {
         let scaled = self.font.as_scaled(PxScale::from(scale_px));
         let mut cursor_x = 0.0f32;
-        let baseline_y = scaled.ascent();
+        let baseline_y = if snap_to_pixels {
+            scaled.ascent().round()
+        } else {
+            scaled.ascent()
+        };
         let mut prev_id = None;
         let mut outlined = Vec::with_capacity(text.len());
         let mut bounds: Option<Rect> = None;
@@ -160,7 +187,8 @@ impl TextRasterizer {
             if let Some(prev) = prev_id {
                 cursor_x += scaled.kern(prev, id);
             }
-            let glyph = id.with_scale_and_position(scale_px, point(cursor_x, baseline_y));
+            let px_x = if snap_to_pixels { cursor_x.round() } else { cursor_x };
+            let glyph = id.with_scale_and_position(scale_px, point(px_x, baseline_y));
             if let Some(og) = self.font.outline_glyph(glyph) {
                 let gb = og.px_bounds();
                 bounds = Some(match bounds {
@@ -180,12 +208,16 @@ impl TextRasterizer {
     }
 }
 
+/// Borrowed view into one glyph's quantized normal tile in `GLYPH_NORMALS_BIN`.
+#[derive(Copy, Clone)]
 struct PrecomputedTile<'a> {
     w: usize,
     h: usize,
     data: &'a [u8],
 }
 
+/// Decodes the header entry for `ch` from `GLYPH_NORMALS_BIN` and returns its
+/// precomputed quantized normal tile slice, or `None` for non-ASCII characters.
 fn precomputed_tile(ch: char) -> Option<PrecomputedTile<'static>> {
     let code = u32::from(ch);
     let first = u32::from(NORMAL_ASCII_FIRST);
@@ -218,8 +250,7 @@ fn stamp_normal_tile(
     tile: PrecomputedTile<'_>,
     ox: isize,
     oy: isize,
-    normal_x: &mut [f32; WIDTH * HEIGHT],
-    normal_y: &mut [f32; WIDTH * HEIGHT],
+    normals: &mut NormalField,
 ) {
     let base_x = ox - NORMAL_HALO_PAD;
     let base_y = oy - NORMAL_HALO_PAD;
@@ -237,11 +268,11 @@ fn stamp_normal_tile(
                 continue;
             }
             let p = src_row + tx * 2;
-            let nx = tile.data[p] as i8 as f32 * INV_127;
-            let ny = tile.data[p + 1] as i8 as f32 * INV_127;
+            let nx = tile.data[p] as i8 as f32 * INV_NORMAL_QUANT_SCALE;
+            let ny = tile.data[p + 1] as i8 as f32 * INV_NORMAL_QUANT_SCALE;
             let dst = dst_row + x as usize;
-            normal_x[dst] += nx;
-            normal_y[dst] += ny;
+            normals.x[dst] += nx;
+            normals.y[dst] += ny;
         }
     }
 }
@@ -257,7 +288,7 @@ mod tests {
         let bounds = rasterizer
             .rasterize_centered("HELLO", &mut mask)
             .expect("non-empty phrase produces bounds");
-        assert!(mask.has_normals, "unshrunk ASCII phrase uses precomputed normals");
+        assert!(mask.normals().is_some(), "unshrunk ASCII phrase uses precomputed normals");
 
         let mut min_x = WIDTH;
         let mut max_x = 0;
@@ -302,7 +333,7 @@ mod tests {
         let bounds = rasterizer
             .rasterize_centered("o", &mut mask)
             .expect("single 'o' rasterizes");
-        assert!(mask.has_normals);
+        let normals = mask.normals().expect("single 'o' uses precomputed normals");
 
         let cx = (bounds.min_x + bounds.max_x) / 2;
         let cy = bounds.center_y;
@@ -316,9 +347,9 @@ mod tests {
             top_y -= 1;
         }
         assert!(
-            mask.normal_y[top_y * WIDTH + cx] < -0.2,
+            normals.y[top_y * WIDTH + cx] < -0.2,
             "top of 'o' must point upward, got {}",
-            mask.normal_y[top_y * WIDTH + cx]
+            normals.y[top_y * WIDTH + cx]
         );
 
         let mut bot_y = cy;
@@ -329,9 +360,9 @@ mod tests {
             bot_y += 1;
         }
         assert!(
-            mask.normal_y[bot_y * WIDTH + cx] > 0.2,
+            normals.y[bot_y * WIDTH + cx] > 0.2,
             "bottom of 'o' must point downward, got {}",
-            mask.normal_y[bot_y * WIDTH + cx]
+            normals.y[bot_y * WIDTH + cx]
         );
 
         // Upper-right 45-degree shoulder must push diagonally up-and-right (not pure cardinal).
@@ -343,7 +374,7 @@ mod tests {
             diag += 1;
         }
         let diag_idx = (cy - diag) * WIDTH + (cx + diag);
-        let (dnx, dny) = (mask.normal_x[diag_idx], mask.normal_y[diag_idx]);
+        let (dnx, dny) = (normals.x[diag_idx], normals.y[diag_idx]);
         assert!(
             dnx > 0.2 && dny < -0.2,
             "upper-right curve of 'o' must point diagonally up-right, got ({dnx}, {dny})"
@@ -355,9 +386,9 @@ mod tests {
             inner_top -= 1;
         }
         assert!(
-            mask.normal_y[inner_top * WIDTH + cx] > 0.2,
+            normals.y[inner_top * WIDTH + cx] > 0.2,
             "inner top rim of 'o' must push downward into hole, got {}",
-            mask.normal_y[inner_top * WIDTH + cx]
+            normals.y[inner_top * WIDTH + cx]
         );
     }
 
@@ -366,7 +397,7 @@ mod tests {
         let rasterizer = TextRasterizer::new();
         let mut mask = TextMask::new();
         rasterizer.rasterize_centered("SUPER LONG PHRASE THAT MUST FIT ON MATRIX", &mut mask);
-        assert!(!mask.has_normals, "shrunk phrase falls back to coverage gradient");
+        assert!(mask.normals().is_none(), "shrunk phrase falls back to coverage gradient");
 
         let mut min_x = WIDTH;
         let mut max_x = 0;

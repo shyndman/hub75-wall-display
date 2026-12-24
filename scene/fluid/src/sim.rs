@@ -12,6 +12,7 @@
 
 use wide::f32x8;
 
+pub use crate::obstacle::ExitEffect;
 use crate::obstacle::ObstacleField;
 use crate::puff::PuffEmitter;
 
@@ -60,13 +61,14 @@ enum Bound {
     Vertical,
 }
 
-/// Bilinear gather indices and interpolation weights for 8 backtraced cells.
+/// Bilinear gather indices, interpolation weights, and wall-hit validity mask for 8 cells.
 struct Backtrace {
     ks: [usize; 8],
     s0: f32x8,
     s1: f32x8,
     t0: f32x8,
     t1: f32x8,
+    valid: f32x8,
 }
 
 /// Stateful 2D fluid simulation owning the velocity, scratch, and RGB ink grids.
@@ -105,18 +107,25 @@ impl FluidSim {
         sim
     }
 
-    /// Installs a rigid 512×64 obstacle mask, shifting ink trapped inside newly
-    /// solid cells onto adjacent fluid cells and launching outward push / inward
-    /// pull bursts for any transitioning regions.
-    pub fn set_obstacle(&mut self, solid: &[bool; WIDTH * HEIGHT]) {
-        self.obstacle
-            .set_mask(solid, &mut self.u, &mut self.v, &mut self.ink);
+    /// Spawns a single swirling coloured puff centered at display pixel `(x, y)`.
+    pub fn add_puff_at(&mut self, x: usize, y: usize) {
+        let cx = (x.min(WIDTH - 1) + 1) as isize;
+        let cy = (y.min(HEIGHT - 1) + 1) as isize;
+        self.puffs
+            .emit_puff_at(cx, cy, &mut self.u0, &mut self.v0, &mut self.ink0, &self.obstacle);
     }
 
-    /// Removes the current rigid obstacle and launches an inward suction burst
-    /// so surrounding fluid and ink rush back into the vacated silhouette.
-    pub fn clear_obstacle(&mut self) {
-        self.obstacle.clear();
+    /// Installs a 512×64 obstacle coverage mask (`0.0..=1.0`). Fully covered
+    /// cells act as rigid walls (displacing trapped ink and pushing fluid outward),
+    /// while partially covered edge cells remain open fluid and attenuate output.
+    pub fn set_obstacle(&mut self, coverage: &[f32; WIDTH * HEIGHT]) {
+        self.obstacle
+            .set_mask(coverage, &mut self.u, &mut self.v, &mut self.ink);
+    }
+
+    /// Removes the current rigid obstacle using `exit` (`Pull` or `Release`).
+    pub fn clear_obstacle(&mut self, exit: ExitEffect) {
+        self.obstacle.clear(exit);
     }
 
     /// Advances the velocity and RGB ink fields by one 60 Hz simulation step.
@@ -152,11 +161,13 @@ impl FluidSim {
         self.v0.fill(0.0);
     }
 
-    /// Packs the interior 512×64 ink fields into `out` as clamped RGB888 bytes.
+    /// Packs the interior 512×64 ink fields into `out` as clamped RGB888 bytes,
+    /// attenuating partially covered obstacle edge pixels by `1.0 - coverage`.
     pub fn render_rgb(&self, out: &mut [u8]) {
         assert_eq!(out.len(), RGB_LEN);
         let max_rgb = f32x8::splat(255.0);
         let zero = f32x8::splat(0.0);
+        let open: &[f32] = &*self.obstacle.render_open;
 
         let mut o = 0;
         for j in 1..NY - 1 {
@@ -164,19 +175,23 @@ impl FluidSim {
             let mut idx = row + 1;
             let end = row + NX - 1;
             while idx < end {
-                let r = (load8(&*self.ink[0], idx) * max_rgb)
+                let open_v = load8(open, idx);
+                let r = ((load8(&*self.ink[0], idx) * max_rgb)
                     .max(zero)
                     .min(max_rgb)
+                    * open_v)
                     .round()
                     .to_array();
-                let g = (load8(&*self.ink[1], idx) * max_rgb)
+                let g = ((load8(&*self.ink[1], idx) * max_rgb)
                     .max(zero)
                     .min(max_rgb)
+                    * open_v)
                     .round()
                     .to_array();
-                let b = (load8(&*self.ink[2], idx) * max_rgb)
+                let b = ((load8(&*self.ink[2], idx) * max_rgb)
                     .max(zero)
                     .min(max_rgb)
+                    * open_v)
                     .round()
                     .to_array();
                 for lane in 0..8 {
@@ -270,7 +285,7 @@ fn advect(
         while i < NX - 1 {
             let idx = row + i;
             let bt = backtrace(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
-            store8(d, idx, bilinear_gather(d0, &bt) * load8(fluid, idx));
+            store8(d, idx, bilinear_gather(d0, &bt) * bt.valid * load8(fluid, idx));
             i += 8;
         }
     }
@@ -297,7 +312,7 @@ fn advect_and_fade_ink(
         while i < NX - 1 {
             let idx = row + i;
             let bt = backtrace(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
-            let fade_mask = vfade * load8(fluid, idx);
+            let fade_mask = vfade * bt.valid * load8(fluid, idx);
             for c in 0..3 {
                 let val = bilinear_gather(&ink0[c], &bt) * fade_mask;
                 store8(&mut *ink[c], idx, val);
@@ -406,14 +421,16 @@ fn backtrace(
     let max_y = f32x8::splat(NY as f32 - 1.5);
     let one = f32x8::splat(1.0);
 
-    let mut x = (f32x8::splat(i_base) + LANE_OFFSETS - dt0 * u_vec)
+    let x = (f32x8::splat(i_base) + LANE_OFFSETS - dt0 * u_vec)
         .max(min_c)
         .min(max_x);
-    let mut y = (f32x8::splat(j_f) - dt0 * v_vec).max(min_c).min(max_y);
+    let y = (f32x8::splat(j_f) - dt0 * v_vec).max(min_c).min(max_y);
 
-    if obstacle.has_solid {
-        (x, y) = obstacle.clamp_backtrace(i_base, j_f, x, y);
-    }
+    let valid = if obstacle.has_solid {
+        obstacle.backtrace_valid_mask(i_base, j_f, x, y)
+    } else {
+        one
+    };
 
     let i0 = x.floor();
     let j0 = y.floor();
@@ -429,7 +446,7 @@ fn backtrace(
         ks[lane] = (j0_arr[lane] as usize) * NX + (i0_arr[lane] as usize);
     }
 
-    Backtrace { ks, s0, s1, t0, t1 }
+    Backtrace { ks, s0, s1, t0, t1, valid }
 }
 
 #[inline(always)]
@@ -480,17 +497,145 @@ pub(crate) fn zero_field() -> Box<[f32; CELLS]> {
 mod tests {
     use super::*;
 
-    fn rect_mask(x0: usize, y0: usize, x1: usize, y1: usize) -> Box<[bool; WIDTH * HEIGHT]> {
-        let mut mask: Box<[bool; WIDTH * HEIGHT]> = vec![false; WIDTH * HEIGHT]
+    fn rect_mask(x0: usize, y0: usize, x1: usize, y1: usize) -> Box<[f32; WIDTH * HEIGHT]> {
+        let mut mask: Box<[f32; WIDTH * HEIGHT]> = vec![0.0f32; WIDTH * HEIGHT]
             .into_boxed_slice()
             .try_into()
             .unwrap();
         for y in y0..y1 {
             for x in x0..x1 {
-                mask[y * WIDTH + x] = true;
+                mask[y * WIDTH + x] = 1.0;
             }
         }
         mask
+    }
+
+    #[test]
+    fn partially_covered_pixels_stay_open_fluid_and_attenuate_clamped_color() {
+        let mut sim = FluidSim::new(13);
+        let mut cov: Box<[f32; WIDTH * HEIGHT]> = vec![0.0f32; WIDTH * HEIGHT]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap();
+        // Partially covered edge pixel (40% covered -> 60% fluid colour passes through)
+        // adjacent to a fully covered solid core pixel (100% covered -> 0% passes through).
+        cov[32 * WIDTH + 250] = 0.4;
+        cov[32 * WIDTH + 251] = 1.0;
+        sim.set_obstacle(&cov);
+
+        let partial_idx = (32 + 1) * NX + (250 + 1);
+        let solid_idx = (32 + 1) * NX + (251 + 1);
+        assert!(sim.obstacle.is_fluid(partial_idx), "partial pixel must stay open fluid");
+        assert!(!sim.obstacle.is_fluid(solid_idx), "full pixel must be solid");
+
+        // Oversaturate fluid ink (3.0 -> clamps to 255) to verify attenuation applies
+        // AFTER colour clamping, not before.
+        sim.ink[0][partial_idx] = 3.0;
+        sim.ink[1][partial_idx] = 0.5;
+        sim.ink[2][partial_idx] = 0.0;
+
+        let mut rgb = vec![0u8; RGB_LEN];
+        sim.render_rgb(&mut rgb);
+        let po = (32 * WIDTH + 250) * 3;
+        let so = (32 * WIDTH + 251) * 3;
+        assert_eq!(rgb[po], 153); // round(255 * 0.6)
+        assert_eq!(rgb[po + 1], 77); // round(127.5 * 0.6)
+        assert_eq!(rgb[po + 2], 0);
+        assert_eq!(&rgb[so..so + 3], &[0, 0, 0]);
+
+        // Clearing restores full transmittance even when only partial pixels were present.
+        cov[32 * WIDTH + 251] = 0.0;
+        sim.set_obstacle(&cov);
+        sim.clear_obstacle(ExitEffect::Release);
+        sim.render_rgb(&mut rgb);
+        assert_eq!(rgb[po], 255);
+    }
+
+    #[test]
+    fn release_exit_opens_solid_cells_without_injecting_velocity() {
+        let mut sim = FluidSim::new(19);
+        let mask = rect_mask(248, 24, 264, 40);
+        sim.set_obstacle(&mask);
+        sim.u.fill(0.0);
+        sim.v.fill(0.0);
+        sim.puffs.delay_next_puff(10_000.0);
+
+        sim.clear_obstacle(ExitEffect::Release);
+        sim.step();
+
+        let center_idx = (32 + 1) * NX + (256 + 1);
+        assert!(sim.obstacle.is_fluid(center_idx));
+        let max_speed = sim
+            .u
+            .iter()
+            .zip(sim.v.iter())
+            .map(|(&u, &v)| u.hypot(v))
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_speed < 1e-6,
+            "expected zero velocity injected on passive release, got {max_speed}"
+        );
+    }
+
+    #[test]
+    fn pinched_glyphs_do_not_pile_up_ink_or_spray_persistently() {
+        let mut sim = FluidSim::new(5);
+        sim.u.fill(0.0);
+        sim.v.fill(0.0);
+        for channel in &mut sim.ink {
+            channel.fill(1.0);
+        }
+        sim.puffs.delay_next_puff(10_000.0);
+
+        let rasterizer = crate::text::TextRasterizer::new();
+        let mut mask: Box<[f32; WIDTH * HEIGHT]> = vec![0.0f32; WIDTH * HEIGHT]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap();
+        rasterizer.rasterize_centered("NMWYXU", &mut mask);
+
+        sim.set_obstacle(&mask);
+
+        // Averaged ink displacement should cap any V-crotch rim cell below 2.0
+        // (initial 1.0 + at most 0.85 mean trapped ink), never a 20x spike.
+        let peak_ink = sim.ink[0].iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            peak_ink < 2.0,
+            "expected bounded displaced ink crest in V-pinches, got {peak_ink}"
+        );
+
+        let initial_total_ink: f32 = sim.ink[0].iter().sum();
+        let mut max_speed_burst = 0.0f32;
+        let mut max_speed_late = 0.0f32;
+
+        for step in 0..60 {
+            sim.step();
+            let max_speed = sim
+                .u
+                .iter()
+                .zip(sim.v.iter())
+                .map(|(&u, &v)| u.hypot(v))
+                .fold(0.0f32, f32::max);
+            if step < 10 {
+                max_speed_burst = max_speed_burst.max(max_speed);
+            } else if step >= 30 {
+                max_speed_late = max_speed_late.max(max_speed);
+            }
+        }
+
+        let final_total_ink: f32 = sim.ink[0].iter().sum();
+        assert!(
+            final_total_ink < initial_total_ink,
+            "expected ink to decay instead of being manufactured at walls ({initial_total_ink} -> {final_total_ink})"
+        );
+        assert!(
+            max_speed_burst < 1.5,
+            "expected gentle push without V-crotch rocket nozzle, got peak speed {max_speed_burst}"
+        );
+        assert!(
+            max_speed_late < max_speed_burst * 0.5,
+            "expected pinch jets to subside well before 1s (burst={max_speed_burst}, late={max_speed_late})"
+        );
     }
 
     #[test]
@@ -610,20 +755,19 @@ mod tests {
         let mut sim = FluidSim::new(11);
         let mask = rect_mask(248, 24, 264, 40);
         sim.set_obstacle(&mask);
-        // Place bright ink directly around the obstacle after settling it.
-        for _ in 0..20 {
-            sim.step();
-        }
+        // Place bright ink around a calm obstacle so the test isolates clear_obstacle's pull.
+        sim.u.fill(0.0);
+        sim.v.fill(0.0);
         for y in 18..46 {
             for x in 242..270 {
-                if !mask[y * WIDTH + x] {
+                if mask[y * WIDTH + x] < 0.99 {
                     let idx = (y + 1) * NX + (x + 1);
                     sim.ink[1][idx] = 2.0;
                 }
             }
         }
 
-        sim.clear_obstacle();
+        sim.clear_obstacle(ExitEffect::Pull);
         sim.step();
 
         // Surrounding fluid just right of the vacated block should move left (inward),
@@ -644,11 +788,14 @@ mod tests {
         for _ in 0..15 {
             sim.step();
         }
-        let center_idx = (32 + 1) * NX + (256 + 1);
+        let vacated_mean: f32 = (24..40)
+            .flat_map(|y| (248..264).map(move |x| (y + 1) * NX + (x + 1)))
+            .map(|idx| sim.ink[1][idx])
+            .sum::<f32>()
+            / (16.0 * 16.0);
         assert!(
-            sim.ink[1][center_idx] > 0.1,
-            "expected ink to be pulled into vacated center, got {}",
-            sim.ink[1][center_idx]
+            vacated_mean > 0.25,
+            "expected surrounding ink to be pulled into vacated interior, mean={vacated_mean}"
         );
         assert!(sim.u.iter().all(|v| v.is_finite()));
         assert!(sim.v.iter().all(|v| v.is_finite()));

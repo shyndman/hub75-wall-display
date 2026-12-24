@@ -94,7 +94,7 @@ impl PuffEmitter {
         }
     }
 
-    /// Injects one swirling coloured puff into fluid cells of `(u0, v0, ink0)`.
+    /// Injects one swirling coloured puff at a random interior location.
     pub(crate) fn emit_puff(
         &mut self,
         u0: &mut [f32; CELLS],
@@ -102,9 +102,22 @@ impl PuffEmitter {
         ink0: &mut [Box<[f32; CELLS]>; 3],
         obstacle: &ObstacleField,
     ) {
-        let radius = (PUFF_MIN_RADIUS + self.rng.f32() * PUFF_RADIUS_SPAN).floor() as isize;
         let cx = self.random_axis_coord(WIDTH);
         let cy = self.random_axis_coord(HEIGHT);
+        self.emit_puff_at(cx, cy, u0, v0, ink0, obstacle);
+    }
+
+    /// Injects one swirling coloured puff centered at grid coordinates `(cx, cy)`.
+    pub(crate) fn emit_puff_at(
+        &mut self,
+        cx: isize,
+        cy: isize,
+        u0: &mut [f32; CELLS],
+        v0: &mut [f32; CELLS],
+        ink0: &mut [Box<[f32; CELLS]>; 3],
+        obstacle: &ObstacleField,
+    ) {
+        let radius = (PUFF_MIN_RADIUS + self.rng.f32() * PUFF_RADIUS_SPAN).floor() as isize;
         let index = pick_color(&mut self.rng, self.step_count, &self.last_puff);
         self.last_puff[index] = self.step_count;
         let color = PUFF_COLORS[index];

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use net::{FRAME_HEADER_BYTES, FrameSender, parse_target_addr, write_frame_header};
 use rapid_qoi::{Colors, Qoi};
-use sim::{FluidSim, HEIGHT, RGB_LEN, STEPS_PER_FRAME, WIDTH};
+use sim::{ExitEffect, FluidSim, HEIGHT, RGB_LEN, STEPS_PER_FRAME, WIDTH};
 use softbuffer::{Context, Surface};
 use text::TextRasterizer;
 use winit::application::ApplicationHandler;
@@ -388,18 +388,22 @@ const TEST_PHRASES: &[&str] = &[
     "MATRIX DISPLAY",
 ];
 const INITIAL_DELAY_FRAMES: u64 = 3 * TARGET_FPS;
+const PRIME_LEAD_FRAMES: u64 = (TARGET_FPS * 600) / 1000; // 600 ms before text appears
+const PRIME_PUFF_SPACING: usize = 70;
 const PHRASE_HOLD_FRAMES: u64 = 5 * TARGET_FPS;
-const PHRASE_GAP_FRAMES: u64 = 4 * TARGET_FPS;
+const PHRASE_GAP_FRAMES: u64 = 10 * TARGET_FPS;
 
 enum PhraseState {
     Waiting { frames_left: u64 },
+    Priming { phrase: &'static str, frames_left: u64 },
     Holding { frames_left: u64 },
 }
 
 struct PhraseScheduler {
     rasterizer: TextRasterizer,
-    mask: Box<[bool; WIDTH * HEIGHT]>,
+    mask: Box<[f32; WIDTH * HEIGHT]>,
     next_phrase: usize,
+    next_exit: ExitEffect,
     state: PhraseState,
 }
 
@@ -407,37 +411,61 @@ impl PhraseScheduler {
     fn new() -> Self {
         Self {
             rasterizer: TextRasterizer::new(),
-            mask: vec![false; WIDTH * HEIGHT]
+            mask: vec![0.0f32; WIDTH * HEIGHT]
                 .into_boxed_slice()
                 .try_into()
                 .unwrap(),
             next_phrase: 0,
+            next_exit: ExitEffect::Pull,
             state: PhraseState::Waiting {
                 frames_left: INITIAL_DELAY_FRAMES,
             },
         }
     }
 
-    /// Advances the phrase timer by one output frame, installing or clearing a
-    /// rigid text obstacle on `sim` whenever the active phase expires.
+    /// Advances the phrase timer by one output frame, priming the phrase's
+    /// centerline with discrete puffs 600 ms before installing its rigid obstacle.
     fn tick(&mut self, sim: &mut FluidSim) {
         match &mut self.state {
-            PhraseState::Waiting { frames_left } | PhraseState::Holding { frames_left }
+            PhraseState::Waiting { frames_left }
+            | PhraseState::Priming { frames_left, .. }
+            | PhraseState::Holding { frames_left }
                 if *frames_left > 0 =>
             {
                 *frames_left -= 1;
             }
             PhraseState::Holding { .. } => {
-                println!("obstacle: clearing phrase (pulling fluid inward)");
-                sim.clear_obstacle();
+                let exit = self.next_exit;
+                let (next_exit, label) = match exit {
+                    ExitEffect::Pull => (ExitEffect::Release, "pulling fluid inward"),
+                    ExitEffect::Release => (ExitEffect::Pull, "releasing solidness"),
+                };
+                self.next_exit = next_exit;
+                println!("obstacle: clearing phrase ({label})");
+                sim.clear_obstacle(exit);
                 self.state = PhraseState::Waiting {
-                    frames_left: PHRASE_GAP_FRAMES,
+                    frames_left: PHRASE_GAP_FRAMES.saturating_sub(PRIME_LEAD_FRAMES),
                 };
             }
             PhraseState::Waiting { .. } => {
                 let phrase = TEST_PHRASES[self.next_phrase];
                 self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
-                self.rasterizer.rasterize_centered(phrase, &mut self.mask);
+                if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.mask) {
+                    let span = bounds.max_x.saturating_sub(bounds.min_x);
+                    let count = (span / PRIME_PUFF_SPACING).max(1) + 1;
+                    for i in 0..count {
+                        let x = bounds.min_x + (span * i) / (count - 1);
+                        sim.add_puff_at(x, bounds.center_y);
+                    }
+                    println!("obstacle: priming \"{phrase}\" with {count} centerline puffs");
+                }
+                self.state = PhraseState::Priming {
+                    phrase,
+                    frames_left: PRIME_LEAD_FRAMES,
+                };
+            }
+            PhraseState::Priming { phrase, .. } => {
+                let phrase = *phrase;
                 println!("obstacle: showing phrase \"{phrase}\" (pushing fluid outward)");
                 sim.set_obstacle(&self.mask);
                 self.state = PhraseState::Holding {

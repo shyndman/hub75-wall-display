@@ -2,8 +2,9 @@
 //!
 //! Embeds Roboto Bold so the fluid scene runs identically regardless of working
 //! directory, lays out phrases with kerning, automatically scales down long
-//! phrases to preserve outer fluid channels, and thresholds glyph coverage into
-//! a binary solid mask consumed by `FluidSim::set_obstacle`.
+//! phrases to preserve outer fluid channels, and outputs per-pixel `0.0–1.0`
+//! glyph coverage consumed by `FluidSim::set_obstacle` (full pixels act as
+//! rigid walls while partial edge pixels stay open fluid and attenuate output).
 
 use ab_glyph::{Font, FontRef, PxScale, Rect, ScaleFont, point};
 
@@ -17,10 +18,19 @@ const TARGET_PX_HEIGHT: f32 = 52.0;
 const HORIZ_MARGIN: f32 = 16.0;
 /// Minimum fluid channel kept clear on the top and bottom edges.
 const VERT_MARGIN: f32 = 4.0;
-/// Alpha coverage cutoff turning anti-aliased glyph outlines into rigid solid cells.
-const COVERAGE_THRESHOLD: f32 = 0.45;
 
-/// Rasterizes centered strings using the embedded Roboto Bold font into a solid mask.
+/// Pixel bounding span of a rasterized phrase in 512×64 display coordinates.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TextBounds {
+    /// Leftmost inked pixel column.
+    pub min_x: usize,
+    /// Rightmost inked pixel column.
+    pub max_x: usize,
+    /// Vertical midpoint of the inked phrase.
+    pub center_y: usize,
+}
+
+/// Rasterizes centered strings using the embedded Roboto Bold font into a coverage mask.
 pub struct TextRasterizer {
     font: FontRef<'static>,
 }
@@ -32,15 +42,18 @@ impl TextRasterizer {
         Self { font }
     }
 
-    /// Clears `mask` and rasterizes `text` centered inside the 512×64 display,
-    /// scaling down automatically if the phrase would exceed the horizontal margin.
-    pub fn rasterize_centered(&self, text: &str, mask: &mut [bool; WIDTH * HEIGHT]) {
-        mask.fill(false);
+    /// Clears `coverage` and rasterizes `text` centered inside the 512×64 display
+    /// with per-pixel alpha coverage in `0.0..=1.0`, scaling down automatically
+    /// if the phrase would exceed the horizontal margin.
+    pub fn rasterize_centered(
+        &self,
+        text: &str,
+        coverage: &mut [f32; WIDTH * HEIGHT],
+    ) -> Option<TextBounds> {
+        coverage.fill(0.0);
 
         let (mut outlined, mut bounds) = self.layout_glyphs(text, TARGET_PX_HEIGHT);
-        let Some(b) = bounds else {
-            return;
-        };
+        let b = bounds?;
 
         let max_w = WIDTH as f32 - 2.0 * HORIZ_MARGIN;
         let max_h = HEIGHT as f32 - 2.0 * VERT_MARGIN;
@@ -49,28 +62,39 @@ impl TextRasterizer {
             (outlined, bounds) = self.layout_glyphs(text, TARGET_PX_HEIGHT * shrink);
         }
 
-        let Some(b) = bounds else {
-            return;
-        };
-
+        let b = bounds?;
         let shift_x = ((WIDTH as f32 - b.width()) * 0.5 - b.min.x).round() as isize;
         let shift_y = ((HEIGHT as f32 - b.height()) * 0.5 - b.min.y).round() as isize;
 
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (WIDTH, 0, HEIGHT, 0);
         for glyph in outlined {
             let gb = glyph.px_bounds();
             let ox = gb.min.x as isize + shift_x;
             let oy = gb.min.y as isize + shift_y;
-            glyph.draw(|gx, gy, coverage| {
-                if coverage < COVERAGE_THRESHOLD {
+            glyph.draw(|gx, gy, c| {
+                let c = c.clamp(0.0, 1.0);
+                if c <= 0.0 {
                     return;
                 }
                 let x = ox + gx as isize;
                 let y = oy + gy as isize;
                 if x >= 1 && x < (WIDTH - 1) as isize && y >= 1 && y < (HEIGHT - 1) as isize {
-                    mask[y as usize * WIDTH + x as usize] = true;
+                    let (xu, yu) = (x as usize, y as usize);
+                    let idx = yu * WIDTH + xu;
+                    coverage[idx] = coverage[idx].max(c);
+                    min_x = min_x.min(xu);
+                    max_x = max_x.max(xu);
+                    min_y = min_y.min(yu);
+                    max_y = max_y.max(yu);
                 }
             });
         }
+
+        (min_x <= max_x).then_some(TextBounds {
+            min_x,
+            max_x,
+            center_y: (min_y + max_y) / 2,
+        })
     }
 
     /// Lays out `text` at `scale_px` with kerning and returns the outlined glyphs
@@ -115,30 +139,42 @@ mod tests {
     #[test]
     fn rasterizes_centered_phrase_within_margins() {
         let rasterizer = TextRasterizer::new();
-        let mut mask = vec![false; WIDTH * HEIGHT];
-        let mask_arr: &mut [bool; WIDTH * HEIGHT] = mask.as_mut_slice().try_into().unwrap();
-        rasterizer.rasterize_centered("HELLO", mask_arr);
+        let mut coverage = vec![0.0f32; WIDTH * HEIGHT];
+        let cov_arr: &mut [f32; WIDTH * HEIGHT] = coverage.as_mut_slice().try_into().unwrap();
+        let bounds = rasterizer
+            .rasterize_centered("HELLO", cov_arr)
+            .expect("non-empty phrase produces bounds");
 
         let mut min_x = WIDTH;
         let mut max_x = 0;
         let mut min_y = HEIGHT;
         let mut max_y = 0;
-        let mut count = 0usize;
+        let mut full_count = 0usize;
+        let mut partial_count = 0usize;
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
-                if mask_arr[y * WIDTH + x] {
+                let c = cov_arr[y * WIDTH + x];
+                if c > 0.0 {
                     min_x = min_x.min(x);
                     max_x = max_x.max(x);
                     min_y = min_y.min(y);
                     max_y = max_y.max(y);
-                    count += 1;
+                    if c >= 0.99 {
+                        full_count += 1;
+                    } else {
+                        partial_count += 1;
+                    }
                 }
             }
         }
 
-        assert!(count > 500, "expected substantial glyph coverage, got {count}");
+        assert!(full_count > 400, "expected solid glyph cores, got {full_count}");
+        assert!(partial_count > 50, "expected antialiased edge pixels, got {partial_count}");
         assert!(min_x >= 1 && max_x < WIDTH - 1);
         assert!(min_y >= 1 && max_y < HEIGHT - 1);
+        assert_eq!(bounds.min_x, min_x);
+        assert_eq!(bounds.max_x, max_x);
+        assert_eq!(bounds.center_y, (min_y + max_y) / 2);
         let center_x = (min_x + max_x) as f32 * 0.5;
         let center_y = (min_y + max_y) as f32 * 0.5;
         assert!((center_x - WIDTH as f32 * 0.5).abs() < 4.0);
@@ -148,15 +184,15 @@ mod tests {
     #[test]
     fn long_phrase_scales_to_fit_width() {
         let rasterizer = TextRasterizer::new();
-        let mut mask = vec![false; WIDTH * HEIGHT];
-        let mask_arr: &mut [bool; WIDTH * HEIGHT] = mask.as_mut_slice().try_into().unwrap();
-        rasterizer.rasterize_centered("SUPER LONG PHRASE THAT MUST FIT ON MATRIX", mask_arr);
+        let mut coverage = vec![0.0f32; WIDTH * HEIGHT];
+        let cov_arr: &mut [f32; WIDTH * HEIGHT] = coverage.as_mut_slice().try_into().unwrap();
+        rasterizer.rasterize_centered("SUPER LONG PHRASE THAT MUST FIT ON MATRIX", cov_arr);
 
         let mut min_x = WIDTH;
         let mut max_x = 0;
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
-                if mask_arr[y * WIDTH + x] {
+                if cov_arr[y * WIDTH + x] > 0.0 {
                     min_x = min_x.min(x);
                     max_x = max_x.max(x);
                 }

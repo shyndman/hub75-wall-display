@@ -26,7 +26,7 @@ use net::{FRAME_HEADER_BYTES, FrameSender, parse_target_addr, write_frame_header
 use rapid_qoi::{Colors, Qoi};
 use sim::{ExitEffect, FluidSim, HEIGHT, RGB_LEN, STEPS_PER_FRAME, WIDTH};
 use softbuffer::{Context, Surface};
-use text::TextRasterizer;
+use text::{TextMask, TextRasterizer};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -398,7 +398,7 @@ enum PhraseState {
 
 struct PhraseScheduler {
     rasterizer: TextRasterizer,
-    coverage: Box<[f32; WIDTH * HEIGHT]>,
+    mask: TextMask,
     next_phrase: usize,
     next_exit: ExitEffect,
     rng: fastrand::Rng,
@@ -409,10 +409,7 @@ impl PhraseScheduler {
     fn new(seed: u64) -> Self {
         Self {
             rasterizer: TextRasterizer::new(),
-            coverage: vec![0.0f32; WIDTH * HEIGHT]
-                .into_boxed_slice()
-                .try_into()
-                .unwrap(),
+            mask: TextMask::new(),
             next_phrase: 0,
             next_exit: ExitEffect::Pull,
             rng: fastrand::Rng::with_seed(seed ^ 0x9e37_79b9_7f4a_7c15),
@@ -454,7 +451,7 @@ impl PhraseScheduler {
             PhraseState::Waiting { .. } => {
                 let phrase = TEST_PHRASES[self.next_phrase];
                 self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
-                if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.coverage) {
+                if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.mask) {
                     let xs = bounds.centerline_xs(PRIME_PUFF_SPACING);
                     for &x in &xs {
                         let dy = self.rng.isize(-PRIME_PUFF_Y_JITTER..=PRIME_PUFF_Y_JITTER);
@@ -474,7 +471,15 @@ impl PhraseScheduler {
             }
             PhraseState::Priming { phrase, .. } => {
                 println!("obstacle: showing phrase \"{phrase}\" (pushing fluid outward)");
-                sim.set_obstacle(&self.coverage);
+                if self.mask.has_normals {
+                    sim.set_obstacle_with_normals(
+                        &self.mask.coverage,
+                        &self.mask.normal_x,
+                        &self.mask.normal_y,
+                    );
+                } else {
+                    sim.set_obstacle(&self.mask.coverage);
+                }
                 self.state = PhraseState::Holding {
                     frames_left: PHRASE_HOLD_FRAMES,
                 };

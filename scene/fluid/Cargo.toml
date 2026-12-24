@@ -11,6 +11,9 @@ softbuffer = "0.4"
 wide = "1.8"
 winit = "0.30"
 
+[build-dependencies]
+ab_glyph = "0.2"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

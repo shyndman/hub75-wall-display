@@ -7,9 +7,10 @@
 //!
 //! Supports elapsed-step weighted puff colour selection (including targeted
 //! `add_puff_at`) and interior obstacles (via `crate::obstacle::ObstacleField`)
-//! that block flow on fully covered pixels, zero solid-crossing advection rays,
+//! that block flow on fully covered pixels, push/pull along smooth curve normals,
+//! clamp solid-crossing ink rays with fluid-only bilinear normalization,
 //! attenuate clamped RGB output across partially covered antialiased edges, and
-//! support outward push on appear plus `ExitEffect::{Pull, Release}` on clear.
+//! support `ExitEffect::{Pull, Release}` on clear.
 
 use wide::f32x8;
 
@@ -117,12 +118,28 @@ impl FluidSim {
             .emit_puff_at(cx, cy, &mut self.u0, &mut self.v0, &mut self.ink0, &self.obstacle);
     }
 
-    /// Installs a 512×64 obstacle coverage mask (`0.0..=1.0`). Fully covered
-    /// cells act as rigid walls (displacing trapped ink and pushing fluid outward),
-    /// while partially covered edge cells remain open fluid and attenuate output.
+    /// Installs a 512×64 obstacle coverage mask (`0.0..=1.0`), deriving smooth
+    /// push/pull normals from a blurred copy of the continuous coverage.
     pub fn set_obstacle(&mut self, coverage: &[f32; WIDTH * HEIGHT]) {
         self.obstacle
-            .set_mask(coverage, &mut self.u, &mut self.v, &mut self.ink);
+            .set_mask(coverage, None, &mut self.u, &mut self.v, &mut self.ink);
+    }
+
+    /// Installs a 512×64 obstacle coverage mask alongside precomputed outward
+    /// vector-curve normals `(normal_x, normal_y)` from `TextRasterizer`.
+    pub fn set_obstacle_with_normals(
+        &mut self,
+        coverage: &[f32; WIDTH * HEIGHT],
+        normal_x: &[f32; WIDTH * HEIGHT],
+        normal_y: &[f32; WIDTH * HEIGHT],
+    ) {
+        self.obstacle.set_mask(
+            coverage,
+            Some((normal_x, normal_y)),
+            &mut self.u,
+            &mut self.v,
+            &mut self.ink,
+        );
     }
 
     /// Removes the current rigid obstacle using `exit` (`Pull` or `Release`).
@@ -286,7 +303,7 @@ fn advect(
         let mut i = 1;
         while i < NX - 1 {
             let idx = row + i;
-            let bt = backtrace(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
+            let bt = backtrace::<false>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
             store8(d, idx, bilinear_gather(d0, &bt) * bt.valid * load8(fluid, idx));
             i += 8;
         }
@@ -295,7 +312,10 @@ fn advect(
 }
 
 /// Fused 3-channel ink advection + fade: computes the velocity backtrace once per
-/// 8 cells and applies it to R, G, and B together.
+/// 8 cells and applies it to R, G, and B together. When rigid obstacles are active,
+/// rays clamp to the fluid side of walls and bilinear weights normalize over fluid
+/// corners only so fluid pushing away from curved edges never pulls black void out
+/// of adjacent solid cells.
 fn advect_and_fade_ink(
     ink: &mut [Box<[f32; CELLS]>; 3],
     ink0: &[Box<[f32; CELLS]>; 3],
@@ -307,21 +327,51 @@ fn advect_and_fade_ink(
     let vfade = f32x8::splat(FADE);
     let fluid: &[f32] = &*obstacle.fluid_mask;
 
-    for j in 1..NY - 1 {
-        let row = j * NX;
-        let j_f = j as f32;
-        let mut i = 1;
-        while i < NX - 1 {
-            let idx = row + i;
-            let bt = backtrace(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
-            let fade_mask = vfade * bt.valid * load8(fluid, idx);
-            for c in 0..3 {
-                let val = bilinear_gather(&ink0[c], &bt) * fade_mask;
-                store8(&mut *ink[c], idx, val);
+    if !obstacle.has_solid {
+        for j in 1..NY - 1 {
+            let row = j * NX;
+            let j_f = j as f32;
+            let mut i = 1;
+            while i < NX - 1 {
+                let idx = row + i;
+                let bt = backtrace::<true>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
+                for c in 0..3 {
+                    store8(&mut *ink[c], idx, bilinear_gather(&ink0[c], &bt) * vfade);
+                }
+                i += 8;
             }
-            i += 8;
+        }
+    } else {
+        let eps = f32x8::splat(1e-4);
+        let one = f32x8::splat(1.0);
+        for j in 1..NY - 1 {
+            let row = j * NX;
+            let j_f = j as f32;
+            let mut i = 1;
+            while i < NX - 1 {
+                let idx = row + i;
+                let bt = backtrace::<true>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
+                let (f00, f10, f01, f11) = gather_corners(&obstacle.fluid_mask, &bt.ks);
+                let w00 = bt.s0 * bt.t0 * f00;
+                let w10 = bt.s1 * bt.t0 * f10;
+                let w01 = bt.s0 * bt.t1 * f01;
+                let w11 = bt.s1 * bt.t1 * f11;
+                let wsum = w00 + w10 + w01 + w11;
+                let has_w = wsum.simd_gt(eps);
+                let inv_w = one / has_w.select(wsum, one);
+                let fade_mask = vfade * load8(fluid, idx);
+
+                for c in 0..3 {
+                    let (d00, d10, d01, d11) = gather_corners(&ink0[c], &bt.ks);
+                    let sample = (w00 * d00 + w10 * d10 + w01 * d01 + w11 * d11) * inv_w;
+                    let val = has_w.select(sample, load8(&*ink0[c], idx)) * fade_mask;
+                    store8(&mut *ink[c], idx, val);
+                }
+                i += 8;
+            }
         }
     }
+
     for channel in ink.iter_mut() {
         set_bounds(Bound::Scalar, channel);
     }
@@ -408,9 +458,10 @@ fn add_source_masked(x: &mut [f32; CELLS], s: &[f32; CELLS], fluid_mask: &[f32; 
 }
 
 /// Traces 8 cell centers backward along `(u, v)` by `dt0` and computes their
-/// clamped bilinear sample indices and fractional weights.
+/// bilinear sample indices, weights, and obstacle wall handling (`CLAMP_INK = true`
+/// clamps rays to the fluid side; `false` zeroes `valid` on solid wall hits).
 #[inline(always)]
-fn backtrace(
+fn backtrace<const CLAMP_INK: bool>(
     i_base: f32,
     j_f: f32,
     u_vec: f32x8,
@@ -423,13 +474,16 @@ fn backtrace(
     let max_y = f32x8::splat(NY as f32 - 1.5);
     let one = f32x8::splat(1.0);
 
-    let x = (f32x8::splat(i_base) + LANE_OFFSETS - dt0 * u_vec)
+    let mut x = (f32x8::splat(i_base) + LANE_OFFSETS - dt0 * u_vec)
         .max(min_c)
         .min(max_x);
-    let y = (f32x8::splat(j_f) - dt0 * v_vec).max(min_c).min(max_y);
+    let mut y = (f32x8::splat(j_f) - dt0 * v_vec).max(min_c).min(max_y);
 
     let valid = if obstacle.has_solid {
-        obstacle.backtrace_valid_mask(i_base, j_f, x, y)
+        let (cx, cy, v) = obstacle.march_backtrace::<CLAMP_INK>(i_base, j_f, x, y);
+        x = cx;
+        y = cy;
+        v
     } else {
         one
     };
@@ -452,8 +506,7 @@ fn backtrace(
 }
 
 #[inline(always)]
-fn bilinear_gather(src: &[f32; CELLS], bt: &Backtrace) -> f32x8 {
-    let ks = &bt.ks;
+fn gather_corners(src: &[f32; CELLS], ks: &[usize; 8]) -> (f32x8, f32x8, f32x8, f32x8) {
     let d00 = f32x8::from_array([
         src[ks[0]], src[ks[1]], src[ks[2]], src[ks[3]],
         src[ks[4]], src[ks[5]], src[ks[6]], src[ks[7]],
@@ -470,7 +523,12 @@ fn bilinear_gather(src: &[f32; CELLS], bt: &Backtrace) -> f32x8 {
         src[ks[0] + NX + 1], src[ks[1] + NX + 1], src[ks[2] + NX + 1], src[ks[3] + NX + 1],
         src[ks[4] + NX + 1], src[ks[5] + NX + 1], src[ks[6] + NX + 1], src[ks[7] + NX + 1],
     ]);
+    (d00, d10, d01, d11)
+}
 
+#[inline(always)]
+fn bilinear_gather(src: &[f32; CELLS], bt: &Backtrace) -> f32x8 {
+    let (d00, d10, d01, d11) = gather_corners(src, &bt.ks);
     bt.s0 * (bt.t0 * d00 + bt.t1 * d01) + bt.s1 * (bt.t0 * d10 + bt.t1 * d11)
 }
 
@@ -590,13 +648,10 @@ mod tests {
         sim.puffs.delay_next_puff(10_000.0);
 
         let rasterizer = crate::text::TextRasterizer::new();
-        let mut mask: Box<[f32; WIDTH * HEIGHT]> = vec![0.0f32; WIDTH * HEIGHT]
-            .into_boxed_slice()
-            .try_into()
-            .unwrap();
+        let mut mask = crate::text::TextMask::new();
         rasterizer.rasterize_centered("NMWYXU", &mut mask);
 
-        sim.set_obstacle(&mask);
+        sim.set_obstacle_with_normals(&mask.coverage, &mask.normal_x, &mask.normal_y);
 
         // Averaged ink displacement should cap any V-crotch rim cell below 2.0
         // (initial 1.0 + at most 0.85 mean trapped ink), never a 20x spike.
@@ -637,6 +692,44 @@ mod tests {
         assert!(
             max_speed_late < max_speed_burst * 0.5,
             "expected pinch jets to subside well before 1s (burst={max_speed_burst}, late={max_speed_late})"
+        );
+    }
+
+    #[test]
+    fn curved_glyph_push_does_not_bleed_black_streaks_into_uniform_fluid() {
+        let mut sim = FluidSim::new(23);
+        sim.u.fill(0.0);
+        sim.v.fill(0.0);
+        for channel in &mut sim.ink {
+            channel.fill(1.0);
+        }
+        sim.puffs.delay_next_puff(10_000.0);
+
+        let rasterizer = crate::text::TextRasterizer::new();
+        let mut mask = crate::text::TextMask::new();
+        rasterizer.rasterize_centered("Washer's Done!", &mut mask);
+        assert!(mask.has_normals);
+
+        sim.set_obstacle_with_normals(&mask.coverage, &mask.normal_x, &mask.normal_y);
+        for _ in 0..15 {
+            sim.step();
+        }
+
+        // With fluid-only bilinear normalization and clamped ink backtraces,
+        // outward pushes off curved edges ('o', 's') must never pull black 0.0
+        // voids out of solid cells; all fluid cells should stay near FADE^15 (~0.956).
+        let mut min_fluid_ink = f32::INFINITY;
+        for j in 1..NY - 1 {
+            for i in 1..NX - 1 {
+                let idx = j * NX + i;
+                if sim.obstacle.is_fluid(idx) {
+                    min_fluid_ink = min_fluid_ink.min(sim.ink[0][idx]);
+                }
+            }
+        }
+        assert!(
+            min_fluid_ink > 0.90,
+            "expected uniform fluid around curved glyphs to stay bright without black wall-bleed, min={min_fluid_ink}"
         );
     }
 

@@ -336,7 +336,7 @@ impl FramePipeline {
     fn new(seed: u64) -> Self {
         Self {
             sim: FluidSim::new(seed),
-            phrases: PhraseScheduler::new(),
+            phrases: PhraseScheduler::new(seed),
             rgb_in: vec![0u8; RGB_LEN],
             frame_buf: vec![0u8; FRAME_HEADER_BYTES + QOI_DESC.encoded_size_limit()],
             rgb_out: vec![0u8; RGB_LEN],
@@ -382,15 +382,11 @@ impl FramePipeline {
     }
 }
 
-const TEST_PHRASES: &[&str] = &[
-    "HELLO WORLD",
-    "FLUID DYNAMICS",
-    "PUSH & PULL",
-    "MATRIX DISPLAY",
-];
+const TEST_PHRASES: &[&str] = &["Washer's Done!", "Backdoor Open!"];
 const INITIAL_DELAY_FRAMES: u64 = 3 * TARGET_FPS;
 const PRIME_LEAD_FRAMES: u64 = (TARGET_FPS * 600) / 1000; // 600 ms before text appears
 const PRIME_PUFF_SPACING: usize = 70;
+const PRIME_PUFF_Y_JITTER: isize = 18;
 const PHRASE_HOLD_FRAMES: u64 = 5 * TARGET_FPS;
 const PHRASE_GAP_FRAMES: u64 = 10 * TARGET_FPS;
 
@@ -405,11 +401,12 @@ struct PhraseScheduler {
     coverage: Box<[f32; WIDTH * HEIGHT]>,
     next_phrase: usize,
     next_exit: ExitEffect,
+    rng: fastrand::Rng,
     state: PhraseState,
 }
 
 impl PhraseScheduler {
-    fn new() -> Self {
+    fn new(seed: u64) -> Self {
         Self {
             rasterizer: TextRasterizer::new(),
             coverage: vec![0.0f32; WIDTH * HEIGHT]
@@ -418,6 +415,7 @@ impl PhraseScheduler {
                 .unwrap(),
             next_phrase: 0,
             next_exit: ExitEffect::Pull,
+            rng: fastrand::Rng::with_seed(seed ^ 0x9e37_79b9_7f4a_7c15),
             state: PhraseState::Waiting {
                 frames_left: INITIAL_DELAY_FRAMES,
             },
@@ -459,7 +457,10 @@ impl PhraseScheduler {
                 if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.coverage) {
                     let xs = bounds.centerline_xs(PRIME_PUFF_SPACING);
                     for &x in &xs {
-                        sim.add_puff_at(x, bounds.center_y);
+                        let dy = self.rng.isize(-PRIME_PUFF_Y_JITTER..=PRIME_PUFF_Y_JITTER);
+                        let y = (bounds.center_y as isize + dy).clamp(0, (HEIGHT - 1) as isize)
+                            as usize;
+                        sim.add_puff_at(x, y);
                     }
                     println!(
                         "obstacle: priming \"{phrase}\" with {} centerline puffs",

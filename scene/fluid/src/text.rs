@@ -116,23 +116,16 @@ impl TextRasterizer {
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (WIDTH, 0, HEIGHT, 0);
         for (ch, glyph) in outlined {
             let gb = glyph.px_bounds();
-            let ox = gb.min.x as isize + shift_x;
-            let oy = gb.min.y as isize + shift_y;
+            let (ox, oy) = (gb.min.x as isize + shift_x, gb.min.y as isize + shift_y);
             glyph.draw(|gx, gy, c| {
                 let c = c.clamp(0.0, 1.0);
-                if c <= 0.0 {
-                    return;
-                }
-                let x = ox + gx as isize;
-                let y = oy + gy as isize;
-                if x >= 1 && x < (WIDTH - 1) as isize && y >= 1 && y < (HEIGHT - 1) as isize {
+                let (x, y) = (ox + gx as isize, oy + gy as isize);
+                if c > 0.0 && x >= 1 && x < (WIDTH - 1) as isize && y >= 1 && y < (HEIGHT - 1) as isize {
                     let (xu, yu) = (x as usize, y as usize);
                     let idx = yu * WIDTH + xu;
                     mask.coverage[idx] = mask.coverage[idx].max(c);
-                    min_x = min_x.min(xu);
-                    max_x = max_x.max(xu);
-                    min_y = min_y.min(yu);
-                    max_y = max_y.max(yu);
+                    (min_x, max_x) = (min_x.min(xu), max_x.max(xu));
+                    (min_y, max_y) = (min_y.min(yu), max_y.max(yu));
                 }
             });
             if stamp_precomputed && let Some(tile) = precomputed_tile(ch) {

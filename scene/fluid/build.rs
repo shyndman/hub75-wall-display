@@ -79,57 +79,46 @@ fn build_glyph_tile(
     ch: char,
     scale_factor: ab_glyph::PxScaleFactor,
 ) -> GlyphTile {
-    let id = font.glyph_id(ch);
-    let Some(outline) = font.outline(id) else {
-        return GlyphTile { w: 0, h: 0, data: Vec::new() };
+    let empty = GlyphTile { w: 0, h: 0, data: Vec::new() };
+    let Some(outline) = font.outline(font.glyph_id(ch)) else {
+        return empty;
     };
-
     let px_bounds = outline.px_bounds(scale_factor, point(0.0, 0.0));
-    let bw = px_bounds.width() as usize;
-    let bh = px_bounds.height() as usize;
+    let (bw, bh) = (px_bounds.width() as usize, px_bounds.height() as usize);
     if bw == 0 || bh == 0 {
-        return GlyphTile { w: 0, h: 0, data: Vec::new() };
+        return empty;
     }
 
     let offset = point(-px_bounds.min.x, -px_bounds.min.y);
     let to_px = |p: Point| {
-        point(
-            p.x * scale_factor.horizontal + offset.x,
-            p.y * -scale_factor.vertical + offset.y,
-        )
+        point(p.x * scale_factor.horizontal + offset.x, p.y * -scale_factor.vertical + offset.y)
     };
-
     let mut chords = Vec::new();
     for curve in &outline.curves {
         flatten_curve(curve, to_px, &mut chords);
     }
     if chords.is_empty() {
-        return GlyphTile { w: 0, h: 0, data: Vec::new() };
+        return empty;
     }
 
-    // Green's theorem signed area determines outer-contour winding; inner holes
-    // wind opposite in TrueType, so one sign aligns all outward normals.
-    let signed_area2: f32 = chords
-        .iter()
-        .map(|&(p0, p1)| p0.x * p1.y - p1.x * p0.y)
-        .sum();
+    // Green's theorem signed area aligns outer-contour and inner-hole winding.
+    let signed_area2: f32 = chords.iter().map(|&(p0, p1)| p0.x * p1.y - p1.x * p0.y).sum();
     let winding_sign = if signed_area2 >= 0.0 { 1.0 } else { -1.0 };
-
     let pad = HALO_PAD as usize;
-    let tw = bw + 2 * pad;
-    let th = bh + 2 * pad;
-    let mut nx = vec![0.0f32; tw * th];
-    let mut ny = vec![0.0f32; tw * th];
-
+    let (tw, th) = (bw + 2 * pad, bh + 2 * pad);
+    let (mut nx, mut ny) = (vec![0.0f32; tw * th], vec![0.0f32; tw * th]);
     splat_chords(&chords, winding_sign, tw, th, &mut nx, &mut ny);
 
-    let mut data = Vec::with_capacity(tw * th * 2);
-    for (&x, &y) in nx.iter().zip(&ny) {
-        let qx = (x.clamp(-1.0, 1.0) * 127.0).round() as i8;
-        let qy = (y.clamp(-1.0, 1.0) * 127.0).round() as i8;
-        data.push(qx as u8);
-        data.push(qy as u8);
-    }
+    let data: Vec<u8> = nx
+        .iter()
+        .zip(&ny)
+        .flat_map(|(&x, &y)| {
+            [
+                (x.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8,
+                (y.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8,
+            ]
+        })
+        .collect();
 
     GlyphTile {
         w: u16::try_from(tw).expect("glyph tile width fits u16"),

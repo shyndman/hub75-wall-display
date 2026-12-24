@@ -325,9 +325,10 @@ fn advect_and_fade_ink(
 ) {
     let dt0 = f32x8::splat(DT * GRID_SCALE);
     let vfade = f32x8::splat(FADE);
-    let fluid: &[f32] = &*obstacle.fluid_mask;
 
-    if !obstacle.has_solid {
+    if obstacle.has_solid {
+        advect_ink_masked(ink, ink0, u, v, obstacle, dt0, vfade);
+    } else {
         for j in 1..NY - 1 {
             let row = j * NX;
             let j_f = j as f32;
@@ -341,39 +342,49 @@ fn advect_and_fade_ink(
                 i += 8;
             }
         }
-    } else {
-        let eps = f32x8::splat(1e-4);
-        let one = f32x8::splat(1.0);
-        for j in 1..NY - 1 {
-            let row = j * NX;
-            let j_f = j as f32;
-            let mut i = 1;
-            while i < NX - 1 {
-                let idx = row + i;
-                let bt = backtrace::<true>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
-                let (f00, f10, f01, f11) = gather_corners(&obstacle.fluid_mask, &bt.ks);
-                let w00 = bt.s0 * bt.t0 * f00;
-                let w10 = bt.s1 * bt.t0 * f10;
-                let w01 = bt.s0 * bt.t1 * f01;
-                let w11 = bt.s1 * bt.t1 * f11;
-                let wsum = w00 + w10 + w01 + w11;
-                let has_w = wsum.simd_gt(eps);
-                let inv_w = one / has_w.select(wsum, one);
-                let fade_mask = vfade * load8(fluid, idx);
-
-                for c in 0..3 {
-                    let (d00, d10, d01, d11) = gather_corners(&ink0[c], &bt.ks);
-                    let sample = (w00 * d00 + w10 * d10 + w01 * d01 + w11 * d11) * inv_w;
-                    let val = has_w.select(sample, load8(&*ink0[c], idx)) * fade_mask;
-                    store8(&mut *ink[c], idx, val);
-                }
-                i += 8;
-            }
-        }
     }
 
     for channel in ink.iter_mut() {
         set_bounds(Bound::Scalar, channel);
+    }
+}
+
+fn advect_ink_masked(
+    ink: &mut [Box<[f32; CELLS]>; 3],
+    ink0: &[Box<[f32; CELLS]>; 3],
+    u: &[f32; CELLS],
+    v: &[f32; CELLS],
+    obstacle: &ObstacleField,
+    dt0: f32x8,
+    vfade: f32x8,
+) {
+    let fluid: &[f32] = &*obstacle.fluid_mask;
+    let eps = f32x8::splat(1e-4);
+    let one = f32x8::splat(1.0);
+
+    for j in 1..NY - 1 {
+        let row = j * NX;
+        let j_f = j as f32;
+        let mut i = 1;
+        while i < NX - 1 {
+            let idx = row + i;
+            let bt = backtrace::<true>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
+            let (f00, f10, f01, f11) = gather_corners(&obstacle.fluid_mask, &bt.ks);
+            let (w00, w10) = (bt.s0 * bt.t0 * f00, bt.s1 * bt.t0 * f10);
+            let (w01, w11) = (bt.s0 * bt.t1 * f01, bt.s1 * bt.t1 * f11);
+            let wsum = w00 + w10 + w01 + w11;
+            let has_w = wsum.simd_gt(eps);
+            let inv_w = one / has_w.select(wsum, one);
+            let fade_mask = vfade * load8(fluid, idx);
+
+            for c in 0..3 {
+                let (d00, d10, d01, d11) = gather_corners(&ink0[c], &bt.ks);
+                let sample = (w00 * d00 + w10 * d10 + w01 * d01 + w11 * d11) * inv_w;
+                let val = has_w.select(sample, load8(&*ink0[c], idx)) * fade_mask;
+                store8(&mut *ink[c], idx, val);
+            }
+            i += 8;
+        }
     }
 }
 

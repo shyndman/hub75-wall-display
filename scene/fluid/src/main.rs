@@ -451,23 +451,8 @@ impl PhraseScheduler {
             PhraseState::Waiting { .. } => {
                 let phrase = TEST_PHRASES[self.next_phrase];
                 self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
-                if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.mask) {
-                    let xs = bounds.centerline_xs(PRIME_PUFF_SPACING);
-                    for &x in &xs {
-                        let dy = self.rng.isize(-PRIME_PUFF_Y_JITTER..=PRIME_PUFF_Y_JITTER);
-                        let y = (bounds.center_y as isize + dy).clamp(0, (HEIGHT - 1) as isize)
-                            as usize;
-                        sim.add_puff_at(x, y);
-                    }
-                    println!(
-                        "obstacle: priming \"{phrase}\" with {} centerline puffs",
-                        xs.len()
-                    );
-                }
-                self.state = PhraseState::Priming {
-                    phrase,
-                    frames_left: PRIME_LEAD_FRAMES,
-                };
+                self.prime_phrase(phrase, sim);
+                self.state = PhraseState::Priming { phrase, frames_left: PRIME_LEAD_FRAMES };
             }
             PhraseState::Priming { phrase, .. } => {
                 println!("obstacle: showing phrase \"{phrase}\" (pushing fluid outward)");
@@ -480,10 +465,20 @@ impl PhraseScheduler {
                 } else {
                     sim.set_obstacle(&self.mask.coverage);
                 }
-                self.state = PhraseState::Holding {
-                    frames_left: PHRASE_HOLD_FRAMES,
-                };
+                self.state = PhraseState::Holding { frames_left: PHRASE_HOLD_FRAMES };
             }
+        }
+    }
+
+    fn prime_phrase(&mut self, phrase: &str, sim: &mut FluidSim) {
+        if let Some(bounds) = self.rasterizer.rasterize_centered(phrase, &mut self.mask) {
+            let xs = bounds.centerline_xs(PRIME_PUFF_SPACING);
+            for &x in &xs {
+                let dy = self.rng.isize(-PRIME_PUFF_Y_JITTER..=PRIME_PUFF_Y_JITTER);
+                let y = (bounds.center_y as isize + dy).clamp(0, (HEIGHT - 1) as isize) as usize;
+                sim.add_puff_at(x, y);
+            }
+            println!("obstacle: priming \"{phrase}\" with {} centerline puffs", xs.len());
         }
     }
 }

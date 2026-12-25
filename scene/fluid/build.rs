@@ -90,7 +90,11 @@ fn build_glyph_tile(
     ch: char,
     scale_factor: ab_glyph::PxScaleFactor,
 ) -> GlyphTile {
-    let empty = GlyphTile { w: 0, h: 0, data: Vec::new() };
+    let empty = GlyphTile {
+        w: 0,
+        h: 0,
+        data: Vec::new(),
+    };
     let Some(outline) = font.outline(font.glyph_id(ch)) else {
         return empty;
     };
@@ -102,7 +106,10 @@ fn build_glyph_tile(
 
     let offset = point(-px_bounds.min.x, -px_bounds.min.y);
     let to_px = |p: Point| {
-        point(p.x * scale_factor.horizontal + offset.x, p.y * -scale_factor.vertical + offset.y)
+        point(
+            p.x * scale_factor.horizontal + offset.x,
+            p.y * -scale_factor.vertical + offset.y,
+        )
     };
     let mut chords = Vec::new();
     for curve in &outline.curves {
@@ -113,7 +120,10 @@ fn build_glyph_tile(
     }
 
     // Green's theorem signed area aligns outer-contour and inner-hole winding.
-    let signed_area2: f32 = chords.iter().map(|&(p0, p1)| p0.x * p1.y - p1.x * p0.y).sum();
+    let signed_area2: f32 = chords
+        .iter()
+        .map(|&(p0, p1)| p0.x * p1.y - p1.x * p0.y)
+        .sum();
     let winding_sign = if signed_area2 >= 0.0 { 1.0 } else { -1.0 };
     let pad = HALO_PAD as usize;
     let (tw, th) = (bw + 2 * pad, bh + 2 * pad);
@@ -209,7 +219,9 @@ fn flatten_curve(
             let len = dist(a, b);
             if len > MIN_CHORD_LEN {
                 let steps = (len / CHORD_MAX_PX).ceil().max(1.0) as usize;
-                emit(a, steps, &|t| point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+                emit(a, steps, &|t| {
+                    point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                });
             }
         }
         OutlineCurve::Quad(p0, p1, p2) => {
@@ -244,7 +256,9 @@ fn flatten_curve(
 }
 
 fn curve_steps(poly_len: f32) -> usize {
-    (poly_len / CHORD_MAX_PX).ceil().clamp(CURVE_STEPS_MIN, CURVE_STEPS_MAX) as usize
+    (poly_len / CHORD_MAX_PX)
+        .ceil()
+        .clamp(CURVE_STEPS_MIN, CURVE_STEPS_MAX) as usize
 }
 
 fn dist(a: Point, b: Point) -> f32 {

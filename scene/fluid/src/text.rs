@@ -13,8 +13,7 @@ use crate::sim::{HEIGHT, WIDTH};
 include!(concat!(env!("OUT_DIR"), "/glyph_normals_consts.rs"));
 
 static ROBOTO_BOLD: &[u8] = include_bytes!("../assets/Roboto-Bold.ttf");
-static GLYPH_NORMALS_BIN: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/glyph_normals.bin"));
+static GLYPH_NORMALS_BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/glyph_normals.bin"));
 
 /// Minimum fluid channel kept clear on the left and right edges.
 const HORIZ_MARGIN: f32 = 16.0;
@@ -59,8 +58,16 @@ pub struct NormalField {
 
 impl NormalField {
     fn new() -> Self {
-        let alloc = || vec![0.0f32; WIDTH * HEIGHT].into_boxed_slice().try_into().unwrap();
-        Self { x: alloc(), y: alloc() }
+        let alloc = || {
+            vec![0.0f32; WIDTH * HEIGHT]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap()
+        };
+        Self {
+            x: alloc(),
+            y: alloc(),
+        }
     }
 
     fn clear(&mut self) {
@@ -80,7 +87,10 @@ pub struct TextMask {
 impl TextMask {
     /// Allocates zeroed coverage and normal buffers for the 512×64 display.
     pub fn new() -> Self {
-        let coverage = vec![0.0f32; WIDTH * HEIGHT].into_boxed_slice().try_into().unwrap();
+        let coverage = vec![0.0f32; WIDTH * HEIGHT]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap();
         Self {
             coverage,
             normals: NormalField::new(),
@@ -130,7 +140,12 @@ impl TextRasterizer {
         let shift_x = ((WIDTH as f32 - b.width()) * 0.5 - b.min.x).round() as isize;
         let shift_y = ((HEIGHT as f32 - b.height()) * 0.5 - b.min.y).round() as isize;
         let tiles: Option<Vec<PrecomputedTile<'static>>> = (scale >= 1.0)
-            .then(|| outlined.iter().map(|(ch, _)| precomputed_tile(*ch)).collect())
+            .then(|| {
+                outlined
+                    .iter()
+                    .map(|(ch, _)| precomputed_tile(*ch))
+                    .collect()
+            })
             .flatten();
 
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (WIDTH, 0, HEIGHT, 0);
@@ -140,7 +155,12 @@ impl TextRasterizer {
             glyph.draw(|gx, gy, c| {
                 let c = c.clamp(0.0, 1.0);
                 let (x, y) = (ox + gx as isize, oy + gy as isize);
-                if c > 0.0 && x >= 1 && x < (WIDTH - 1) as isize && y >= 1 && y < (HEIGHT - 1) as isize {
+                if c > 0.0
+                    && x >= 1
+                    && x < (WIDTH - 1) as isize
+                    && y >= 1
+                    && y < (HEIGHT - 1) as isize
+                {
                     let (xu, yu) = (x as usize, y as usize);
                     let idx = yu * WIDTH + xu;
                     mask.coverage[idx] = mask.coverage[idx].max(c);
@@ -187,7 +207,11 @@ impl TextRasterizer {
             if let Some(prev) = prev_id {
                 cursor_x += scaled.kern(prev, id);
             }
-            let px_x = if snap_to_pixels { cursor_x.round() } else { cursor_x };
+            let px_x = if snap_to_pixels {
+                cursor_x.round()
+            } else {
+                cursor_x
+            };
             let glyph = id.with_scale_and_position(scale_px, point(px_x, baseline_y));
             if let Some(og) = self.font.outline_glyph(glyph) {
                 let gb = og.px_bounds();
@@ -246,12 +270,7 @@ fn precomputed_tile(ch: char) -> Option<PrecomputedTile<'static>> {
 
 /// Additively stamps one glyph's precomputed normal halo centered at `(ox, oy)`
 /// so opposing halos in narrow inter-glyph gaps cancel cleanly instead of overwriting.
-fn stamp_normal_tile(
-    tile: PrecomputedTile<'_>,
-    ox: isize,
-    oy: isize,
-    normals: &mut NormalField,
-) {
+fn stamp_normal_tile(tile: PrecomputedTile<'_>, ox: isize, oy: isize, normals: &mut NormalField) {
     let base_x = ox - NORMAL_HALO_PAD;
     let base_y = oy - NORMAL_HALO_PAD;
 
@@ -288,7 +307,10 @@ mod tests {
         let bounds = rasterizer
             .rasterize_centered("HELLO", &mut mask)
             .expect("non-empty phrase produces bounds");
-        assert!(mask.normals().is_some(), "unshrunk ASCII phrase uses precomputed normals");
+        assert!(
+            mask.normals().is_some(),
+            "unshrunk ASCII phrase uses precomputed normals"
+        );
 
         let mut min_x = WIDTH;
         let mut max_x = 0;
@@ -313,8 +335,14 @@ mod tests {
             }
         }
 
-        assert!(full_count > 400, "expected solid glyph cores, got {full_count}");
-        assert!(partial_count > 50, "expected antialiased edge pixels, got {partial_count}");
+        assert!(
+            full_count > 400,
+            "expected solid glyph cores, got {full_count}"
+        );
+        assert!(
+            partial_count > 50,
+            "expected antialiased edge pixels, got {partial_count}"
+        );
         assert!(min_x >= 1 && max_x < WIDTH - 1);
         assert!(min_y >= 1 && max_y < HEIGHT - 1);
         assert_eq!(bounds.min_x, min_x);
@@ -397,7 +425,10 @@ mod tests {
         let rasterizer = TextRasterizer::new();
         let mut mask = TextMask::new();
         rasterizer.rasterize_centered("SUPER LONG PHRASE THAT MUST FIT ON MATRIX", &mut mask);
-        assert!(mask.normals().is_none(), "shrunk phrase falls back to coverage gradient");
+        assert!(
+            mask.normals().is_none(),
+            "shrunk phrase falls back to coverage gradient"
+        );
 
         let mut min_x = WIDTH;
         let mut max_x = 0;

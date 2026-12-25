@@ -48,12 +48,10 @@ const WARMUP_PUFFS: usize = 8;
 const WARMUP_STEPS: usize = 60;
 
 const MASK_ALL: f32 = f32::from_bits(u32::MAX);
-const MASK_EVEN: f32x8 = f32x8::from_array([
-    MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL, 0.0,
-]);
-const MASK_ODD: f32x8 = f32x8::from_array([
-    0.0, MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL,
-]);
+const MASK_EVEN: f32x8 =
+    f32x8::from_array([MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL, 0.0]);
+const MASK_ODD: f32x8 =
+    f32x8::from_array([0.0, MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL, 0.0, MASK_ALL]);
 const LANE_OFFSETS: f32x8 = f32x8::from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -111,11 +109,20 @@ impl FluidSim {
 
     /// Spawns a single swirling coloured puff centered at display pixel `(x, y)`.
     pub fn add_puff_at(&mut self, x: usize, y: usize) {
-        assert!(x < WIDTH && y < HEIGHT, "puff coordinate ({x}, {y}) out of bounds");
+        assert!(
+            x < WIDTH && y < HEIGHT,
+            "puff coordinate ({x}, {y}) out of bounds"
+        );
         let cx = (x + 1) as isize;
         let cy = (y + 1) as isize;
-        self.puffs
-            .emit_puff_at(cx, cy, &mut self.u0, &mut self.v0, &mut self.ink0, &self.obstacle);
+        self.puffs.emit_puff_at(
+            cx,
+            cy,
+            &mut self.u0,
+            &mut self.v0,
+            &mut self.ink0,
+            &self.obstacle,
+        );
     }
 
     /// Installs a 512×64 obstacle coverage mask (`0.0..=1.0`), deriving smooth
@@ -155,10 +162,38 @@ impl FluidSim {
         add_source_masked(&mut self.v, &self.v0, fluid);
         diffuse(Bound::Horizontal, &mut self.u0, &self.u, fluid);
         diffuse(Bound::Vertical, &mut self.v0, &self.v, fluid);
-        project(&mut self.u0, &mut self.v0, &mut self.u, &mut self.v, &self.obstacle, half_div);
-        advect(Bound::Horizontal, &mut self.u, &self.u0, &self.u0, &self.v0, &self.obstacle);
-        advect(Bound::Vertical, &mut self.v, &self.v0, &self.u0, &self.v0, &self.obstacle);
-        project(&mut self.u, &mut self.v, &mut self.u0, &mut self.v0, &self.obstacle, half_div);
+        project(
+            &mut self.u0,
+            &mut self.v0,
+            &mut self.u,
+            &mut self.v,
+            &self.obstacle,
+            half_div,
+        );
+        advect(
+            Bound::Horizontal,
+            &mut self.u,
+            &self.u0,
+            &self.u0,
+            &self.v0,
+            &self.obstacle,
+        );
+        advect(
+            Bound::Vertical,
+            &mut self.v,
+            &self.v0,
+            &self.u0,
+            &self.v0,
+            &self.obstacle,
+        );
+        project(
+            &mut self.u,
+            &mut self.v,
+            &mut self.u0,
+            &mut self.v0,
+            &self.obstacle,
+            half_div,
+        );
 
         // DIFFUSION == 0: add source into ink, copy into ink0 + set_bounds, then
         // advect & fade all 3 channels in one fused pass.
@@ -191,22 +226,13 @@ impl FluidSim {
             let end = row + NX - 1;
             while idx < end {
                 let open_v = load8(open, idx);
-                let r = ((load8(&*self.ink[0], idx) * max_rgb)
-                    .max(zero)
-                    .min(max_rgb)
-                    * open_v)
+                let r = ((load8(&*self.ink[0], idx) * max_rgb).max(zero).min(max_rgb) * open_v)
                     .round()
                     .to_array();
-                let g = ((load8(&*self.ink[1], idx) * max_rgb)
-                    .max(zero)
-                    .min(max_rgb)
-                    * open_v)
+                let g = ((load8(&*self.ink[1], idx) * max_rgb).max(zero).min(max_rgb) * open_v)
                     .round()
                     .to_array();
-                let b = ((load8(&*self.ink[2], idx) * max_rgb)
-                    .max(zero)
-                    .min(max_rgb)
-                    * open_v)
+                let b = ((load8(&*self.ink[2], idx) * max_rgb).max(zero).min(max_rgb) * open_v)
                     .round()
                     .to_array();
                 for lane in 0..8 {
@@ -259,7 +285,14 @@ fn project(
 
     set_bounds(Bound::Scalar, div);
     set_bounds(Bound::Scalar, p);
-    lin_solve(Bound::Scalar, p, div, 1.0, 1.0, &obstacle.inv_fluid_neighbors);
+    lin_solve(
+        Bound::Scalar,
+        p,
+        div,
+        1.0,
+        1.0,
+        &obstacle.inv_fluid_neighbors,
+    );
 
     for j in 1..NY - 1 {
         let (mut idx, end) = (j * NX + 1, j * NX + NX - 1);
@@ -300,7 +333,11 @@ fn advect(
         while i < NX - 1 {
             let idx = row + i;
             let bt = backtrace::<false>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
-            store8(d, idx, bilinear_gather(d0, &bt) * bt.valid * load8(fluid, idx));
+            store8(
+                d,
+                idx,
+                bilinear_gather(d0, &bt) * bt.valid * load8(fluid, idx),
+            );
             i += 8;
         }
     }
@@ -331,7 +368,8 @@ fn advect_and_fade_ink(
             let mut i = 1;
             while i < NX - 1 {
                 let idx = row + i;
-                let bt = backtrace::<true>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
+                let bt =
+                    backtrace::<true>(i as f32, j_f, load8(u, idx), load8(v, idx), dt0, obstacle);
                 for c in 0..3 {
                     store8(&mut *ink[c], idx, bilinear_gather(&ink0[c], &bt) * vfade);
                 }
@@ -516,26 +554,51 @@ fn backtrace<const CLAMP_INK: bool>(
         ks[lane] = (j0_arr[lane] as usize) * NX + (i0_arr[lane] as usize);
     }
 
-    Backtrace { ks, s0, s1, t0, t1, valid }
+    Backtrace {
+        ks,
+        s0,
+        s1,
+        t0,
+        t1,
+        valid,
+    }
 }
 
 #[inline(always)]
 fn gather_corners(src: &[f32; CELLS], ks: &[usize; 8]) -> (f32x8, f32x8, f32x8, f32x8) {
     let d00 = f32x8::from_array([
-        src[ks[0]], src[ks[1]], src[ks[2]], src[ks[3]],
-        src[ks[4]], src[ks[5]], src[ks[6]], src[ks[7]],
+        src[ks[0]], src[ks[1]], src[ks[2]], src[ks[3]], src[ks[4]], src[ks[5]], src[ks[6]],
+        src[ks[7]],
     ]);
     let d10 = f32x8::from_array([
-        src[ks[0] + 1], src[ks[1] + 1], src[ks[2] + 1], src[ks[3] + 1],
-        src[ks[4] + 1], src[ks[5] + 1], src[ks[6] + 1], src[ks[7] + 1],
+        src[ks[0] + 1],
+        src[ks[1] + 1],
+        src[ks[2] + 1],
+        src[ks[3] + 1],
+        src[ks[4] + 1],
+        src[ks[5] + 1],
+        src[ks[6] + 1],
+        src[ks[7] + 1],
     ]);
     let d01 = f32x8::from_array([
-        src[ks[0] + NX], src[ks[1] + NX], src[ks[2] + NX], src[ks[3] + NX],
-        src[ks[4] + NX], src[ks[5] + NX], src[ks[6] + NX], src[ks[7] + NX],
+        src[ks[0] + NX],
+        src[ks[1] + NX],
+        src[ks[2] + NX],
+        src[ks[3] + NX],
+        src[ks[4] + NX],
+        src[ks[5] + NX],
+        src[ks[6] + NX],
+        src[ks[7] + NX],
     ]);
     let d11 = f32x8::from_array([
-        src[ks[0] + NX + 1], src[ks[1] + NX + 1], src[ks[2] + NX + 1], src[ks[3] + NX + 1],
-        src[ks[4] + NX + 1], src[ks[5] + NX + 1], src[ks[6] + NX + 1], src[ks[7] + NX + 1],
+        src[ks[0] + NX + 1],
+        src[ks[1] + NX + 1],
+        src[ks[2] + NX + 1],
+        src[ks[3] + NX + 1],
+        src[ks[4] + NX + 1],
+        src[ks[5] + NX + 1],
+        src[ks[6] + NX + 1],
+        src[ks[7] + NX + 1],
     ]);
     (d00, d10, d01, d11)
 }
@@ -599,8 +662,14 @@ mod tests {
 
         let partial_idx = (32 + 1) * NX + (250 + 1);
         let solid_idx = (32 + 1) * NX + (251 + 1);
-        assert!(sim.obstacle.is_fluid(partial_idx), "partial pixel must stay open fluid");
-        assert!(!sim.obstacle.is_fluid(solid_idx), "full pixel must be solid");
+        assert!(
+            sim.obstacle.is_fluid(partial_idx),
+            "partial pixel must stay open fluid"
+        );
+        assert!(
+            !sim.obstacle.is_fluid(solid_idx),
+            "full pixel must be solid"
+        );
 
         // Oversaturate fluid ink (3.0 -> clamps to 255) to verify attenuation applies
         // AFTER colour clamping, not before.
@@ -799,8 +868,14 @@ mod tests {
 
         let right_of_first = (32 + 1) * NX + (122 + 1);
         let left_of_first = (32 + 1) * NX + (97 + 1);
-        assert!(sim.u[right_of_first] < 0.0, "expected inward pull on vacated right edge");
-        assert!(sim.u[left_of_first] > 0.0, "expected inward pull on vacated left edge");
+        assert!(
+            sim.u[right_of_first] < 0.0,
+            "expected inward pull on vacated right edge"
+        );
+        assert!(
+            sim.u[left_of_first] > 0.0,
+            "expected inward pull on vacated left edge"
+        );
     }
 
     #[test]
@@ -827,7 +902,10 @@ mod tests {
         assert_eq!(sim.obstacle.impulse_v[beside_unchanged], 0.0);
 
         let beside_new = (32 + 1) * NX + (402 + 1);
-        assert!(sim.obstacle.impulse_u[beside_new] > 0.0, "expected outward push on newly added block");
+        assert!(
+            sim.obstacle.impulse_u[beside_new] > 0.0,
+            "expected outward push on newly added block"
+        );
     }
 
     #[test]

@@ -161,12 +161,20 @@ impl ObstacleField {
             }
         }
 
-        (f32x8::from_array(xs), f32x8::from_array(ys), f32x8::from_array(valid))
+        (
+            f32x8::from_array(xs),
+            f32x8::from_array(ys),
+            f32x8::from_array(valid),
+        )
     }
 
     /// Applies one decaying step of any active appear/vanish impulse into `(u0, v0)`
     /// and returns the divergence weight for the step's pressure projections.
-    pub(crate) fn apply_impulse_step(&mut self, u0: &mut [f32; CELLS], v0: &mut [f32; CELLS]) -> f32 {
+    pub(crate) fn apply_impulse_step(
+        &mut self,
+        u0: &mut [f32; CELLS],
+        v0: &mut [f32; CELLS],
+    ) -> f32 {
         if self.impulse_steps_left == 0 {
             return 0.0;
         }
@@ -211,7 +219,8 @@ impl ObstacleField {
                 Some(n) => pad_normal_field(n),
                 None => coverage_normals(coverage),
             };
-            let new_halo = was_solid.then(|| blur_bool_mask(&diff.newly_solid, FALLBACK_BLUR_PASSES));
+            let new_halo =
+                was_solid.then(|| blur_bool_mask(&diff.newly_solid, FALLBACK_BLUR_PASSES));
             self.add_push_impulse(&next_normals, &diff.new_fluid, new_halo.as_deref());
             self.start_burst(PUSH_STEPS.max(self.impulse_steps_total));
         }
@@ -465,7 +474,9 @@ fn displace_trapped_ink(
         let row = j * NX;
         for i in 1..NX - 1 {
             let idx = row + i;
-            if is_fluid_cell(new_fluid[idx]) && neighbors4(idx).into_iter().any(|nb| newly_solid[nb]) {
+            if is_fluid_cell(new_fluid[idx])
+                && neighbors4(idx).into_iter().any(|nb| newly_solid[nb])
+            {
                 nearest_fluid[idx] = idx;
                 queue.push_back(idx);
             }
@@ -483,7 +494,11 @@ fn displace_trapped_ink(
     }
 
     let mut counts = vec![0u16; CELLS];
-    let mut sum = [vec![0.0f32; CELLS], vec![0.0f32; CELLS], vec![0.0f32; CELLS]];
+    let mut sum = [
+        vec![0.0f32; CELLS],
+        vec![0.0f32; CELLS],
+        vec![0.0f32; CELLS],
+    ];
     for j in 1..NY - 1 {
         let row = j * NX;
         for i in 1..NX - 1 {

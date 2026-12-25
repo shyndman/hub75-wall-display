@@ -3,13 +3,17 @@ name = "fluid"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["preview"]
+preview = ["dep:softbuffer", "dep:winit"]
+
 [dependencies]
 ab_glyph = "0.2"
 fastrand = "2.5"
 rapid-qoi = "0.6"
-softbuffer = "0.4"
+softbuffer = { version = "0.4", optional = true }
 wide = "1.8"
-winit = "0.30"
+winit = { version = "0.30", optional = true }
 
 [build-dependencies]
 ab_glyph = "0.2"

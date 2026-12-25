@@ -8,31 +8,29 @@
 //!
 //! Usage:
 //! - `cargo run --release` — 512×64 local preview window at 30 fps (Esc or close to quit)
+//! - `MATRIX_TARGET=<host[:port]> cargo run --release --no-default-features` — headless TCP stream
 //! - `cargo run --release -- --target <host[:port]>` — stream headless to ESP over TCP
 //! - `cargo run --release -- --target <host[:port]> --preview` — stream + local window
 //! - `cargo run --release -- --bench [frames] [--seed <u64>]` — headless throughput run
 
 mod net;
 mod obstacle;
+#[cfg(feature = "preview")]
+mod preview;
 mod puff;
 mod sim;
 mod text;
 
-use std::num::NonZeroU32;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use net::{FRAME_HEADER_BYTES, FrameSender, parse_target_addr, write_frame_header};
 use rapid_qoi::{Colors, Qoi};
 use sim::{ExitEffect, FluidSim, HEIGHT, RGB_LEN, STEPS_PER_FRAME, WIDTH};
-use softbuffer::{Context, Surface};
 use text::{TextMask, TextRasterizer};
-use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+
+const TARGET_ENV: &str = "MATRIX_TARGET";
+#[cfg(not(feature = "preview"))]
+const EXIT_USAGE: i32 = 2;
 
 const TARGET_FPS: u64 = 30;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / TARGET_FPS);
@@ -69,56 +67,64 @@ fn main() {
         return;
     }
 
-    let sender = args.target.map(FrameSender::new);
-    let event_loop = EventLoop::new().expect("create event loop");
-    let mut app = WindowApp::new(seed, sender);
-    event_loop.run_app(&mut app).expect("run event loop");
+    #[cfg(feature = "preview")]
+    preview::run(seed, args.target);
+
+    #[cfg(not(feature = "preview"))]
+    {
+        let msg = if args.preview {
+            "--preview requires building with the `preview` feature"
+        } else {
+            "no display target configured; set MATRIX_TARGET or pass --target <host[:port]>"
+        };
+        eprintln!("error: {msg}");
+        std::process::exit(EXIT_USAGE);
+    }
 }
 
+/// Parses CLI flags and falls back to `MATRIX_TARGET` when `--target` is omitted.
 fn parse_args() -> CliArgs {
     let mut args = std::env::args().skip(1).peekable();
-    let mut bench_frames = None;
-    let mut seed = None;
-    let mut target = None;
-    let mut preview = false;
+    let (mut bench_frames, mut seed, mut target, mut preview) = (None, None, None, false);
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bench" => {
-                let n = match args.peek().and_then(|s| s.parse::<usize>().ok()) {
-                    Some(n) => {
+                let n = args
+                    .peek()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .inspect(|_| {
                         args.next();
-                        n
-                    }
-                    None => DEFAULT_BENCH_FRAMES,
-                };
+                    })
+                    .unwrap_or(DEFAULT_BENCH_FRAMES);
                 bench_frames = Some(n);
             }
             "--seed" => {
-                let val = args
-                    .next()
-                    .expect("--seed requires a u64 argument")
-                    .parse::<u64>()
-                    .expect("--seed must be a valid u64");
-                seed = Some(val);
+                seed = Some(
+                    args.next()
+                        .expect("--seed requires a u64 argument")
+                        .parse::<u64>()
+                        .expect("--seed must be a valid u64"),
+                );
             }
             "--target" => {
                 let raw = args
                     .next()
                     .expect("--target requires a <host[:port]> argument");
-                let normalized = parse_target_addr(&raw).unwrap_or_else(|e| panic!("{e}"));
-                target = Some(normalized);
+                target = Some(parse_target_addr(&raw).unwrap_or_else(|e| panic!("{e}")));
             }
-            "--preview" => {
-                preview = true;
-            }
-            other => {
-                panic!(
-                    "unknown argument: {other}\n\
-                     usage: fluid [--target <host[:port]>] [--preview] [--bench [frames]] [--seed <u64>]"
-                )
-            }
+            "--preview" => preview = true,
+            other => panic!(
+                "unknown argument: {other}\n\
+                 usage: fluid [--target <host[:port]>] [--preview] [--bench [frames]] [--seed <u64>]"
+            ),
         }
+    }
+
+    if target.is_none()
+        && let Ok(raw) = std::env::var(TARGET_ENV)
+    {
+        target = Some(parse_target_addr(&raw).unwrap_or_else(|e| panic!("{TARGET_ENV}: {e}")));
     }
 
     CliArgs {
@@ -204,119 +210,6 @@ fn run_headless_stream(seed: u64, target: String) {
     }
 }
 
-struct WindowApp {
-    pipe: FramePipeline,
-    sender: Option<FrameSender>,
-    window: Option<Rc<Window>>,
-    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
-    next_frame: Instant,
-    frame_due: bool,
-    stat_start: Instant,
-    stats: StatsAccumulator,
-}
-
-impl WindowApp {
-    fn new(seed: u64, sender: Option<FrameSender>) -> Self {
-        let now = Instant::now();
-        Self {
-            pipe: FramePipeline::new(seed),
-            sender,
-            window: None,
-            surface: None,
-            next_frame: now,
-            frame_due: true,
-            stat_start: now,
-            stats: StatsAccumulator::default(),
-        }
-    }
-
-    fn present_buffer(&mut self) {
-        if let Some(surface) = self.surface.as_mut() {
-            let mut buffer = surface.buffer_mut().expect("fetch softbuffer surface");
-            let (pixels, _) = self.pipe.rgb_out.as_chunks::<3>();
-            for (dst, rgb) in buffer.iter_mut().zip(pixels) {
-                *dst = ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32);
-            }
-            buffer.present().expect("present softbuffer frame");
-        }
-    }
-
-    fn on_redraw(&mut self) {
-        if self.frame_due {
-            self.frame_due = false;
-            let metrics = self.pipe.produce_frame(true);
-            let tx = if let Some(sender) = self.sender.as_mut() {
-                let t0 = Instant::now();
-                sender.send_frame(self.pipe.framed_bytes(metrics.qoi_bytes));
-                t0.elapsed()
-            } else {
-                Duration::ZERO
-            };
-            self.stats.record(&metrics, tx);
-            self.stats
-                .maybe_log(&mut self.stat_start, true, self.sender.is_some());
-        }
-        self.present_buffer();
-    }
-}
-
-impl ApplicationHandler for WindowApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = Window::default_attributes()
-            .with_title("Fluid Scene (512x64 @ 30fps QOI)")
-            .with_inner_size(PhysicalSize::new(WIDTH as u32, HEIGHT as u32))
-            .with_resizable(false);
-        let window = Rc::new(event_loop.create_window(attrs).expect("create window"));
-        let context = Context::new(window.clone()).expect("create softbuffer context");
-        let mut surface =
-            Surface::new(&context, window.clone()).expect("create softbuffer surface");
-        surface
-            .resize(
-                NonZeroU32::new(WIDTH as u32).unwrap(),
-                NonZeroU32::new(HEIGHT as u32).unwrap(),
-            )
-            .expect("resize softbuffer surface");
-        self.window = Some(window);
-        self.surface = Some(surface);
-        self.next_frame = Instant::now();
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        logical_key: Key::Named(NamedKey::Escape),
-                        state: ElementState::Pressed,
-                        ..
-                    },
-                ..
-            } => event_loop.exit(),
-            WindowEvent::RedrawRequested => self.on_redraw(),
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let now = Instant::now();
-        if now >= self.next_frame {
-            self.frame_due = true;
-            if let Some(window) = self.window.as_ref() {
-                window.request_redraw();
-            }
-            self.next_frame += FRAME_INTERVAL;
-            if self.next_frame < now {
-                self.next_frame = now + FRAME_INTERVAL;
-            }
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-    }
-}
-
 struct FramePipeline {
     sim: FluidSim,
     phrases: PhraseScheduler,
@@ -391,9 +284,16 @@ const PHRASE_HOLD_FRAMES: u64 = 5 * TARGET_FPS;
 const PHRASE_GAP_FRAMES: u64 = 10 * TARGET_FPS;
 
 enum PhraseState {
-    Waiting { frames_left: u64 },
-    Priming { phrase: &'static str, frames_left: u64 },
-    Holding { frames_left: u64 },
+    Waiting {
+        frames_left: u64,
+    },
+    Priming {
+        phrase: &'static str,
+        frames_left: u64,
+    },
+    Holding {
+        frames_left: u64,
+    },
 }
 
 struct PhraseScheduler {
@@ -452,7 +352,10 @@ impl PhraseScheduler {
                 let phrase = TEST_PHRASES[self.next_phrase];
                 self.next_phrase = (self.next_phrase + 1) % TEST_PHRASES.len();
                 self.prime_phrase(phrase, sim);
-                self.state = PhraseState::Priming { phrase, frames_left: PRIME_LEAD_FRAMES };
+                self.state = PhraseState::Priming {
+                    phrase,
+                    frames_left: PRIME_LEAD_FRAMES,
+                };
             }
             PhraseState::Priming { phrase, .. } => {
                 let normals_source = if self.mask.normals().is_some() {
@@ -464,7 +367,9 @@ impl PhraseScheduler {
                     "obstacle: showing phrase \"{phrase}\" (pushing fluid outward via {normals_source})"
                 );
                 sim.set_obstacle_mask(&self.mask);
-                self.state = PhraseState::Holding { frames_left: PHRASE_HOLD_FRAMES };
+                self.state = PhraseState::Holding {
+                    frames_left: PHRASE_HOLD_FRAMES,
+                };
             }
         }
     }
@@ -479,7 +384,10 @@ impl PhraseScheduler {
                 let y = (bounds.center_y as isize + dy).clamp(0, (HEIGHT - 1) as isize) as usize;
                 sim.add_puff_at(x, y);
             }
-            println!("obstacle: priming \"{phrase}\" with {} centerline puffs", xs.len());
+            println!(
+                "obstacle: priming \"{phrase}\" with {} centerline puffs",
+                xs.len()
+            );
         }
     }
 }

@@ -1,0 +1,78 @@
+# Validates the `scene/fluid` Scene and builds its linux/amd64 container image.
+#
+# Pull requests to `main` run formatting, clippy (-D warnings), unit tests, and a
+# dry-run container build. Merges to `main` publish
+# `ghcr.io/shyndman/office-matrix-scene:latest` after all checks pass.
+
+name: Office Matrix Scene
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scene/fluid
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scene/fluid
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Lint (default features)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Lint (headless)
+        run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --no-default-features
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          context: scene/fluid
+          platforms: linux/amd64
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ghcr.io/shyndman/office-matrix-scene:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

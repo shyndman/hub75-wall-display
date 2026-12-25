@@ -23,6 +23,10 @@ use crate::{FRAME_INTERVAL, FramePipeline, StatsAccumulator};
 
 /// Opens the 512×64 preview window and drives the 30 fps render loop until closed.
 pub(crate) fn run(seed: u64, target: Option<String>) {
+    println!(
+        "starting fluid scene (preview, seed={seed}, target={})",
+        target.as_deref().unwrap_or("none")
+    );
     let sender = target.map(FrameSender::new);
     let event_loop = EventLoop::new().expect("create event loop");
     let mut app = WindowApp::new(seed, sender);
@@ -90,11 +94,13 @@ impl ApplicationHandler for WindowApp {
         if self.window.is_some() {
             return;
         }
+
         let attrs = Window::default_attributes()
             .with_title("Fluid Scene (512x64 @ 30fps QOI)")
             .with_inner_size(PhysicalSize::new(WIDTH as u32, HEIGHT as u32))
             .with_resizable(false);
         let window = Rc::new(event_loop.create_window(attrs).expect("create window"));
+
         let context = Context::new(window.clone()).expect("create softbuffer context");
         let mut surface =
             Surface::new(&context, window.clone()).expect("create softbuffer surface");
@@ -104,6 +110,7 @@ impl ApplicationHandler for WindowApp {
                 NonZeroU32::new(HEIGHT as u32).unwrap(),
             )
             .expect("resize softbuffer surface");
+
         self.window = Some(window);
         self.surface = Some(surface);
         self.next_frame = Instant::now();

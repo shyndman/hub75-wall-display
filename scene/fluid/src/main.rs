@@ -72,12 +72,13 @@ fn main() {
 
     #[cfg(not(feature = "preview"))]
     {
-        let msg = if args.preview {
-            "--preview requires building with the `preview` feature"
+        if args.preview {
+            eprintln!("error: --preview requires building with the `preview` feature");
         } else {
-            "no display target configured; set MATRIX_TARGET or pass --target <host[:port]>"
-        };
-        eprintln!("error: {msg}");
+            eprintln!(
+                "error: no display target configured; set {TARGET_ENV} or pass --target <host[:port]>"
+            );
+        }
         std::process::exit(EXIT_USAGE);
     }
 }
@@ -123,6 +124,7 @@ fn parse_args() -> CliArgs {
 
     if target.is_none()
         && let Ok(raw) = std::env::var(TARGET_ENV)
+        && !raw.is_empty()
     {
         target = Some(parse_target_addr(&raw).unwrap_or_else(|e| panic!("{TARGET_ENV}: {e}")));
     }
@@ -172,6 +174,7 @@ fn run_bench(frames: usize, seed: u64) {
 }
 
 fn run_headless_stream(seed: u64, target: String) {
+    println!("starting fluid scene (headless, seed={seed}, target={target})");
     let mut pipe = FramePipeline::new(seed);
     let mut sender = FrameSender::new(target);
     let mut next_frame = Instant::now();
